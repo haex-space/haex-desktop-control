@@ -1,0 +1,378 @@
+//! Doing things: the one place from which input goes to the system.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::time::sleep;
+
+use crate::backend::{Press, Screen};
+use crate::control::{Control, Turn};
+use crate::error::Error;
+use crate::lock::HoldCheck;
+use crate::picture::{Frame, Remembered};
+use crate::types::{
+    Button, Element, Failure, Key, Look, LookResult, PictureId, Point, Position, Report, ScreenId,
+    Step, WindowId,
+};
+
+/// The pointer has arrived when it is this near, in pixels.
+const NEAR: f64 = 3.0;
+/// How often a movement is sent before giving up, and how long each may take.
+const MOVES: u32 = 3;
+const ARRIVAL: Duration = Duration::from_millis(100);
+/// How long the system may take to release one key before it is given up.
+const RELEASE: Duration = Duration::from_millis(200);
+/// Between two clicks of a double click, and between two movements of a drag.
+const BETWEEN: Duration = Duration::from_millis(20);
+const DRAG_MOVES: u32 = 10;
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// The steps are done; whether they changed something is worth no longer wait.
+const LAST_LOOK: Duration = Duration::from_secs(1);
+const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Key(Key),
+    Button(Button),
+}
+
+pub(crate) struct Hands {
+    screen: Box<dyn Screen>,
+    control: Arc<Control>,
+    hold: HoldCheck,
+    turn: Turn,
+    held: Vec<Held>,
+    last: Option<Remembered>,
+}
+
+impl Hands {
+    pub(crate) fn new(screen: Box<dyn Screen>, control: Arc<Control>, hold: HoldCheck) -> Self {
+        Self {
+            screen,
+            turn: control.turn(),
+            control,
+            hold,
+            held: Vec::new(),
+            last: None,
+        }
+    }
+
+    pub(crate) fn into_screen(self) -> Box<dyn Screen> {
+        self.screen
+    }
+
+    /// Before every look and every series.
+    pub(crate) fn begin_turn(&mut self) -> Turn {
+        self.turn = self.control.turn();
+        self.turn
+    }
+
+    /// Forgets the last picture, because the caller never got it.
+    pub(crate) fn forget_picture(&mut self) {
+        self.last = None;
+    }
+
+    pub(crate) async fn look(&mut self, options: Look) -> Result<LookResult, Error> {
+        self.may_act().await?;
+        let screen = match options.screen {
+            Some(screen) => screen,
+            None => self.main_screen()?,
+        };
+        let whole = self.screen.frame(screen).await?;
+        let (region, source) = whole.cut(options.region)?;
+        if let Some(last) = &self.last
+            && !options.always
+            && last.is_same(screen, region, options.fit, &source)
+        {
+            return Ok(LookResult::Unchanged(last.id));
+        }
+        let (remembered, picture) = Remembered::make(screen, region, options.fit, source);
+        self.last = Some(remembered);
+        Ok(LookResult::Picture(picture))
+    }
+
+    fn main_screen(&self) -> Result<ScreenId, Error> {
+        let screens = self.screen.screens();
+        let main = screens
+            .first()
+            .ok_or_else(|| Error::system("there is no screen"))?;
+        Ok(main.id)
+    }
+
+    pub(crate) async fn elements(
+        &mut self,
+        window: Option<WindowId>,
+    ) -> Result<Vec<Element>, Error> {
+        self.may_act().await?;
+        let mut elements = self.screen.elements(window).await?;
+        for element in &mut elements {
+            if element.secret {
+                element.value = None;
+            }
+        }
+        Ok(elements)
+    }
+
+    pub(crate) async fn run(&mut self, steps: &[Step], picture: Option<PictureId>) -> Report {
+        let turn = self.begin_turn();
+        let mut done = 0;
+        let mut failed = None;
+        for step in steps {
+            // A stop also ends what only waits, and a call to the system that does not return.
+            let control = self.control.clone();
+            let result = tokio::select! {
+                biased;
+                halted = control.halted(turn) => Err(halted),
+                result = self.step(step, picture) => result,
+            };
+            if let Err(error) = result {
+                failed = Some(Failure { step: done, error });
+                break;
+            }
+            done += 1;
+        }
+        Report {
+            done,
+            failed,
+            changed: self.changed().await,
+        }
+    }
+
+    async fn changed(&mut self) -> Option<bool> {
+        let last = self.last.as_ref()?;
+        let control = self.control.clone();
+        let now = tokio::select! {
+            biased;
+            _ = control.halted(self.turn) => return None,
+            now = tokio::time::timeout(LAST_LOOK, self.screen.frame(last.screen)) => now.ok()?.ok()?,
+        };
+        Some(last.changed(&now))
+    }
+
+    async fn step(&mut self, step: &Step, picture: Option<PictureId>) -> Result<(), Error> {
+        match step {
+            Step::Move { to } => {
+                self.aim(*to, picture).await?;
+            }
+            Step::Click { at, button, count } => {
+                if !(1..=3).contains(count) {
+                    return Err(Error::InvalidStep {
+                        what: format!("{count} clicks"),
+                    });
+                }
+                self.aim(*at, picture).await?;
+                for click in 0..*count {
+                    if click > 0 {
+                        sleep(BETWEEN).await;
+                    }
+                    self.press(Held::Button(*button)).await?;
+                    self.release(Held::Button(*button)).await?;
+                }
+            }
+            Step::Drag { from, to } => self.drag(*from, *to, picture).await?,
+            Step::Scroll { at, right, down } => {
+                self.aim(*at, picture).await?;
+                self.may_act().await?;
+                self.screen.scroll(*right, *down).await?;
+            }
+            Step::Type { text } => {
+                // Windows writes its line ends with two characters, which would press enter twice.
+                for character in text.replace("\r\n", "\n").chars() {
+                    let key = match character {
+                        '\n' | '\r' => Key::Enter,
+                        '\t' => Key::Tab,
+                        character => Key::Character(character),
+                    };
+                    self.press(Held::Key(key)).await?;
+                    self.release(Held::Key(key)).await?;
+                }
+            }
+            Step::Keys { keys } => self.keys(keys).await?,
+            Step::PressElement { element } => {
+                self.may_act().await?;
+                self.screen.press_element(*element).await?;
+            }
+            Step::SetElementText { element, text } => {
+                self.may_act().await?;
+                self.screen.set_element_text(*element, text).await?;
+            }
+            Step::OpenProgram { name } => {
+                self.may_act().await?;
+                self.screen.open_program(name).await?;
+            }
+            Step::Wait { at_most } => self.wait((*at_most).min(LONGEST_WAIT)).await?,
+        }
+        Ok(())
+    }
+
+    async fn keys(&mut self, keys: &[Key]) -> Result<(), Error> {
+        let mut seen = HashSet::new();
+        let twice = !keys.iter().all(|key| seen.insert(*key));
+        let unknown = keys
+            .iter()
+            .any(|key| matches!(key, Key::Function(number) if !(1..=24).contains(number)));
+        if keys.is_empty() || twice || unknown {
+            return Err(Error::InvalidStep {
+                what: "keys must be named, each once, and function keys go from 1 to 24".into(),
+            });
+        }
+        for key in keys {
+            self.press(Held::Key(*key)).await?;
+        }
+        for key in keys.iter().rev() {
+            self.release(Held::Key(*key)).await?;
+        }
+        Ok(())
+    }
+
+    async fn drag(
+        &mut self,
+        from: Point,
+        to: Point,
+        picture: Option<PictureId>,
+    ) -> Result<(), Error> {
+        // Both ends are checked before the button goes down: afterwards there is no way back without dropping something.
+        let end = self.place(to, picture).await?;
+        let start = self.aim(from, picture).await?;
+        self.press(Held::Button(Button::Left)).await?;
+        // Programs notice a drag by movements, not by a jump.
+        for part in 1..DRAG_MOVES {
+            let part = f64::from(part) / f64::from(DRAG_MOVES);
+            self.may_act().await?;
+            self.screen
+                .move_pointer(Position {
+                    screen: start.screen,
+                    x: start.x + (end.x - start.x) * part,
+                    y: start.y + (end.y - start.y) * part,
+                })
+                .await?;
+            sleep(BETWEEN).await;
+        }
+        self.arrive(end).await?;
+        self.release(Held::Button(Button::Left)).await
+    }
+
+    /// Moves the pointer to a point of the picture, if the place still looks as it did there.
+    async fn aim(&mut self, point: Point, picture: Option<PictureId>) -> Result<Position, Error> {
+        let position = self.place(point, picture).await?;
+        self.arrive(position).await?;
+        Ok(position)
+    }
+
+    /// The place on the screen that a point of the picture means, if it still looks as it did there.
+    async fn place(&mut self, point: Point, picture: Option<PictureId>) -> Result<Position, Error> {
+        let asked = picture.ok_or(Error::PictureRequired)?;
+        let last = self
+            .last
+            .as_ref()
+            .filter(|last| last.id == asked)
+            .ok_or(Error::PictureOutdated)?;
+        let position = last.position(point)?;
+        let now = self.screen.frame(position.screen).await?;
+        if last.looks_the_same(position, &now) {
+            Ok(position)
+        } else {
+            Err(Error::PictureOutdated)
+        }
+    }
+
+    /// Systems lose movements, above all the first one. Only a pointer that is known to be there may press something.
+    async fn arrive(&mut self, to: Position) -> Result<(), Error> {
+        for _ in 0..MOVES {
+            self.may_act().await?;
+            self.screen.move_pointer(to).await?;
+            let sent = Instant::now();
+            while sent.elapsed() < ARRIVAL {
+                if let Some(at) = self.screen.pointer().await?
+                    && at.screen == to.screen
+                    && (at.x - to.x).abs() <= NEAR
+                    && (at.y - to.y).abs() <= NEAR
+                {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+        }
+        Err(Error::PointerNotThere)
+    }
+
+    /// The time counts for everything in it, also for a system that is slow to show its screen.
+    async fn wait(&mut self, at_most: Duration) -> Result<(), Error> {
+        let change = tokio::time::timeout(at_most, self.change()).await;
+        change.unwrap_or(Ok(()))
+    }
+
+    async fn change(&mut self) -> Result<(), Error> {
+        if !self.screen.abilities().picture {
+            // Nobody would notice a change.
+            std::future::pending::<()>().await;
+        }
+        let screen = match &self.last {
+            Some(last) => last.screen,
+            None => self.main_screen()?,
+        };
+        let before: Frame = self.screen.frame(screen).await?;
+        loop {
+            sleep(BETWEEN_LOOKS).await;
+            if self.screen.frame(screen).await? != before {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Asked before every input. It also gives way for a moment: a system that takes every input at once would otherwise
+    /// leave no time to notice that nobody waits for the series any more.
+    async fn may_act(&self) -> Result<(), Error> {
+        tokio::task::yield_now().await;
+        self.control.may_act(self.turn)?;
+        if self.hold.is_held() {
+            return Err(Error::Paused);
+        }
+        Ok(())
+    }
+
+    async fn press(&mut self, what: Held) -> Result<(), Error> {
+        self.may_act().await?;
+        // Noted first: if the call is given up halfway, it may have been pressed all the same.
+        self.held.push(what);
+        self.send(what, Press::Down).await
+    }
+
+    async fn release(&mut self, what: Held) -> Result<(), Error> {
+        self.send(what, Press::Up).await?;
+        // Nearly always the last one.
+        if let Some(at) = self.held.iter().rposition(|held| *held == what) {
+            self.held.remove(at);
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, what: Held, press: Press) -> Result<(), Error> {
+        match what {
+            Held::Key(key) => self.screen.key(key, press).await,
+            Held::Button(button) => self.screen.button(button, press).await,
+        }
+    }
+
+    /// Asks nobody whether it may: releasing is always right. What cannot be released goes with the access itself, so the
+    /// session ends then and the access is not used again.
+    pub(crate) async fn release_all(&mut self) {
+        while let Some(what) = self.held.pop() {
+            let error = match tokio::time::timeout(RELEASE, self.send(what, Press::Up)).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(error)) => error,
+                Err(_) => Error::system("no answer"),
+            };
+            tracing::warn!(%error, "something held could not be released, the access is given up");
+            self.held.clear();
+            self.control.lose_screen();
+            self.control.leave_unreleased();
+            self.control.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "series_tests.rs"]
+mod tests;

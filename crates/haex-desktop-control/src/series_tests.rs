@@ -1,0 +1,482 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::lock::DeviceLock;
+use crate::stand_in::{Input, Kind, StandIn};
+use crate::types::{ElementId, Picture, Region};
+
+struct Desk {
+    screen: StandIn,
+    hands: Hands,
+    control: Arc<Control>,
+    field: ElementId,
+    directory: tempfile::TempDir,
+}
+
+/// The middle of the field.
+const FIELD: Point = Point { x: 200, y: 120 };
+const BESIDE: Point = Point { x: 600, y: 500 };
+
+fn desk() -> Desk {
+    let screen = StandIn::new();
+    let window = screen.add_window("Letter");
+    let area = Region {
+        x: 100,
+        y: 100,
+        width: 200,
+        height: 40,
+    };
+    let field = screen.add_field(window, Kind::Text, "Text", area);
+    let directory = tempfile::tempdir().expect("a directory");
+    let lock = DeviceLock::take(directory.path()).expect("the device is free");
+    let control = Arc::new(Control::new(lock));
+    let hold = HoldCheck::new(directory.path()).expect("the file can be opened");
+    let mut access = screen.screen();
+    access.report_to(crate::Reports(control.clone()));
+    Desk {
+        hands: Hands::new(access, control.clone(), hold),
+        screen,
+        control,
+        field,
+        directory,
+    }
+}
+
+impl Desk {
+    async fn picture(&mut self) -> Picture {
+        let look = Look {
+            always: true,
+            ..Look::default()
+        };
+        match self.hands.look(look).await {
+            Ok(LookResult::Picture(picture)) => picture,
+            other => panic!("no picture: {other:?}"),
+        }
+    }
+
+    async fn run(&mut self, steps: &[Step]) -> Report {
+        let picture = self.picture().await.id;
+        self.hands.run(steps, Some(picture)).await
+    }
+
+    fn pressed(&self) -> bool {
+        let inputs = self.screen.inputs();
+        inputs
+            .iter()
+            .any(|input| matches!(input, Input::Button(..)))
+    }
+}
+
+fn click(at: Point) -> Step {
+    Step::Click {
+        at,
+        button: Button::Left,
+        count: 1,
+    }
+}
+
+fn typed(text: &str) -> Step {
+    Step::Type { text: text.into() }
+}
+
+fn failure(report: &Report) -> Option<(usize, &'static str)> {
+    let failed = report.failed.as_ref()?;
+    assert_eq!(report.done, failed.step);
+    Some((failed.step, failed.error.code()))
+}
+
+#[tokio::test]
+async fn a_series_is_done_in_its_order() {
+    let mut desk = desk();
+    let steps = [
+        click(FIELD),
+        typed("Grüße\r\nŁódź я 😀"),
+        Step::Keys {
+            keys: vec![Key::Control, Key::Character('s')],
+        },
+    ];
+    let report = desk.run(&steps).await;
+    assert_eq!((report.done, failure(&report)), (3, None));
+    assert_eq!(report.changed, Some(true));
+    assert_eq!(desk.screen.text(desk.field), "Grüße\nŁódź я 😀");
+    let inputs = desk.screen.inputs();
+    let shortcut = [
+        Input::Key(Key::Control, Press::Down),
+        Input::Key(Key::Character('s'), Press::Down),
+        Input::Key(Key::Character('s'), Press::Up),
+        Input::Key(Key::Control, Press::Up),
+    ];
+    assert!(inputs.ends_with(&shortcut), "{inputs:?}");
+    assert!(!desk.screen.holds_anything());
+}
+
+#[tokio::test]
+async fn a_series_ends_at_the_first_step_that_fails() {
+    let mut desk = desk();
+    desk.screen.add_program("Editor");
+    let open = |name: &str| Step::OpenProgram { name: name.into() };
+    let steps = [open("Editor"), open("Nothing"), typed("never")];
+    let report = desk.run(&steps).await;
+    assert_eq!(failure(&report), Some((1, "program_not_found")));
+    assert_eq!(desk.screen.windows(), ["Letter", "Editor"]);
+    assert_eq!(desk.screen.inputs(), []);
+}
+
+#[tokio::test]
+async fn a_position_needs_the_last_picture() {
+    let mut desk = desk();
+    let first = desk.picture().await.id;
+    let report = desk.hands.run(&[click(FIELD)], None).await;
+    assert_eq!(failure(&report), Some((0, "picture_required")));
+    let _second = desk.picture().await;
+    let report = desk.hands.run(&[click(FIELD)], Some(first)).await;
+    assert_eq!(failure(&report), Some((0, "picture_outdated")));
+    assert_eq!(desk.screen.inputs(), []);
+}
+
+#[tokio::test]
+async fn a_place_that_looks_different_is_not_clicked() {
+    let mut desk = desk();
+    let picture = desk.picture().await.id;
+    desk.screen.repaint();
+    for step in [
+        click(BESIDE),
+        Step::Move { to: BESIDE },
+        Step::Drag {
+            from: FIELD,
+            to: BESIDE,
+        },
+        Step::Scroll {
+            at: BESIDE,
+            right: 0,
+            down: 3,
+        },
+    ] {
+        let report = desk
+            .hands
+            .run(std::slice::from_ref(&step), Some(picture))
+            .await;
+        assert_eq!(failure(&report), Some((0, "picture_outdated")), "{step:?}");
+    }
+    assert_eq!(desk.screen.inputs(), []);
+}
+
+/// The second click of a series meets the picture from before the first.
+#[tokio::test]
+async fn a_change_by_an_earlier_step_counts_too() {
+    let mut desk = desk();
+    let steps = [click(FIELD), typed("a long word here"), click(FIELD)];
+    let report = desk.run(&steps).await;
+    assert_eq!(failure(&report), Some((2, "picture_outdated")));
+    assert_eq!(desk.screen.clicks(desk.field), 1);
+}
+
+#[tokio::test]
+async fn a_lost_first_movement_is_repeated() {
+    let mut desk = desk();
+    desk.screen.lose_moves(1);
+    let report = desk.run(&[click(FIELD)]).await;
+    assert_eq!(failure(&report), None);
+    assert_eq!(desk.screen.clicks(desk.field), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_pressed_when_the_pointer_does_not_arrive() {
+    let mut desk = desk();
+    desk.screen.lose_moves(3);
+    let report = desk.run(&[click(FIELD)]).await;
+    assert_eq!(failure(&report), Some((0, "pointer_not_there")));
+    assert!(!desk.pressed(), "{:?}", desk.screen.inputs());
+}
+
+#[tokio::test]
+async fn a_drag_holds_the_button_from_start_to_end() {
+    let mut desk = desk();
+    let report = desk
+        .run(&[Step::Drag {
+            from: FIELD,
+            to: BESIDE,
+        }])
+        .await;
+    assert_eq!(failure(&report), None);
+    let inputs = desk.screen.inputs();
+    let down = Input::Button(Button::Left, Press::Down);
+    let up = Input::Button(Button::Left, Press::Up);
+    let place = |what| inputs.iter().position(|input| *input == what);
+    assert_eq!(inputs[0], Input::Moved(200.0, 120.0));
+    assert_eq!(place(down), Some(1));
+    assert_eq!(place(up), Some(inputs.len() - 1));
+    assert_eq!(inputs[inputs.len() - 2], Input::Moved(600.0, 500.0));
+}
+
+#[tokio::test]
+async fn nothing_follows_a_stop_between_two_characters() {
+    let mut desk = desk();
+    let control = desk.control.clone();
+    // Three characters, each down and up, and the fourth down.
+    desk.screen.after_inputs(7, move |_| control.stop());
+    let report = desk.hands.run(&[typed(&"x".repeat(5000))], None).await;
+    assert_eq!(failure(&report), Some((0, "stopped")));
+    desk.hands.release_all().await;
+    let inputs = desk.screen.inputs();
+    assert_eq!(inputs.len(), 8, "only the release follows");
+    assert_eq!(inputs[7], Input::Key(Key::Character('x'), Press::Up));
+    assert!(!desk.screen.holds_anything());
+}
+
+#[tokio::test]
+async fn the_user_who_moves_the_pointer_pauses_a_drag() {
+    let mut desk = desk();
+    desk.screen
+        .after_inputs(4, |screen| screen.user_moves(5.0, 5.0));
+    let report = desk
+        .run(&[Step::Drag {
+            from: FIELD,
+            to: BESIDE,
+        }])
+        .await;
+    assert_eq!(failure(&report), Some((0, "paused")));
+    desk.hands.release_all().await;
+    assert!(!desk.screen.holds_anything());
+}
+
+/// A question is open somewhere: the agent waits, and goes on without a resume when it is answered.
+#[tokio::test]
+async fn nothing_goes_through_while_somebody_holds_the_device() {
+    let mut desk = desk();
+    let (sender, holds) = std::sync::mpsc::channel();
+    let directory = desk.directory.path().to_owned();
+    desk.screen.after_inputs(3, move |_| {
+        let _ = sender.send(crate::DeviceHold::take_in(&directory));
+    });
+    let report = desk.hands.run(&[typed("abcdef")], None).await;
+    let hold = holds.recv().expect("it was taken").expect("it is held");
+    assert_eq!(failure(&report), Some((0, "paused")));
+    desk.hands.release_all().await;
+    assert_eq!(desk.screen.inputs().len(), 4, "only the release follows");
+    assert_eq!(
+        desk.hands.look(Look::default()).await.err(),
+        Some(Error::Paused)
+    );
+    drop(hold);
+    let report = desk.hands.run(&[typed("a")], None).await;
+    assert_eq!(failure(&report), None);
+}
+
+#[tokio::test]
+async fn an_access_that_cannot_release_a_key_is_given_up() {
+    let mut desk = desk();
+    let control = desk.control.clone();
+    desk.screen.after_inputs(1, move |screen| {
+        screen.hang(true);
+        control.pause();
+    });
+    let report = desk.hands.run(&[typed("abc")], None).await;
+    assert_eq!(failure(&report), Some((0, "paused")));
+    desk.hands.release_all().await;
+    assert_eq!(
+        desk.control.may_act(desk.control.turn()),
+        Err(Error::Stopped)
+    );
+    assert!(!desk.control.has_screen());
+}
+
+#[tokio::test]
+async fn steps_that_make_no_sense_are_refused() {
+    let mut desk = desk();
+    let clicks = |count| Step::Click {
+        at: FIELD,
+        button: Button::Left,
+        count,
+    };
+    let keys = |keys: &[Key]| Step::Keys {
+        keys: keys.to_vec(),
+    };
+    for step in [
+        clicks(0),
+        clicks(4),
+        click(Point { x: 800, y: 0 }),
+        keys(&[]),
+        keys(&[Key::Function(25)]),
+        keys(&[Key::Shift, Key::Shift]),
+    ] {
+        let report = desk.run(std::slice::from_ref(&step)).await;
+        assert_eq!(failure(&report), Some((0, "invalid_step")), "{step:?}");
+    }
+    assert!(!desk.pressed());
+}
+
+#[tokio::test]
+async fn elements_are_operated_without_the_pointer() {
+    let mut desk = desk();
+    let element = desk.field;
+    let set = Step::SetElementText {
+        element,
+        text: "Hello".into(),
+    };
+    let report = desk
+        .hands
+        .run(&[Step::PressElement { element }, set.clone()], None)
+        .await;
+    assert_eq!(report.done, 2);
+    assert_eq!(report.changed, None, "there is no picture to compare with");
+    assert_eq!(desk.screen.text(element), "Hello");
+    desk.screen.remove_field(element);
+    let report = desk.hands.run(&[set], None).await;
+    assert_eq!(failure(&report), Some((0, "element_gone")));
+}
+
+#[tokio::test]
+async fn a_password_has_no_value() {
+    let mut desk = desk();
+    let window = desk.screen.add_window("Sign in");
+    let area = Region {
+        x: 400,
+        y: 100,
+        width: 100,
+        height: 40,
+    };
+    let password = desk
+        .screen
+        .add_field(window, Kind::Password, "Password", area);
+    let text = "correct horse".to_owned();
+    let set = Step::SetElementText {
+        element: password,
+        text,
+    };
+    desk.hands.run(&[set], None).await;
+    let elements = desk.hands.elements(Some(window)).await.expect("a list");
+    let values: Vec<_> = elements
+        .iter()
+        .map(|element| (element.id, element.secret, element.value.as_deref()))
+        .collect();
+    assert_eq!(values, [(password, true, None)]);
+}
+
+#[tokio::test]
+async fn an_unchanged_screen_brings_no_new_picture() {
+    let mut desk = desk();
+    let picture = desk.picture().await.id;
+    let again = desk.hands.look(Look::default()).await;
+    assert!(
+        matches!(again, Ok(LookResult::Unchanged(id)) if id == picture),
+        "{again:?}"
+    );
+    let smaller = Look {
+        fit: Some((400, 400)),
+        ..Look::default()
+    };
+    let smaller = desk.hands.look(smaller).await;
+    assert!(matches!(smaller, Ok(LookResult::Picture(_))), "{smaller:?}");
+    desk.screen.repaint();
+    let changed = desk.hands.look(Look::default()).await;
+    assert!(matches!(changed, Ok(LookResult::Picture(_))), "{changed:?}");
+}
+
+#[tokio::test]
+async fn waiting_ends_with_a_change_or_with_the_time() {
+    let mut desk = desk();
+    let screen = desk.screen.clone();
+    let painter = tokio::spawn(async move {
+        sleep(Duration::from_millis(150)).await;
+        screen.repaint();
+    });
+    let wait = |millis| Step::Wait {
+        at_most: Duration::from_millis(millis),
+    };
+    let begun = Instant::now();
+    let report = desk.run(&[wait(8000)]).await;
+    painter.await.expect("the painter ends");
+    assert_eq!((report.done, report.changed), (1, Some(true)));
+    assert!(
+        begun.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        begun.elapsed()
+    );
+    let report = desk.run(&[wait(150)]).await;
+    assert_eq!((report.done, report.changed), (1, Some(false)));
+}
+
+/// Whoever paused wants the old series gone, however soon it goes on.
+#[tokio::test]
+async fn a_series_does_not_survive_a_short_pause() {
+    let mut desk = desk();
+    let control = desk.control.clone();
+    desk.screen.after_inputs(3, move |_| {
+        control.pause();
+        control.resume().expect("it goes on");
+    });
+    let report = desk.hands.run(&[typed("abcdef")], None).await;
+    assert_eq!(failure(&report), Some((0, "paused")));
+    desk.hands.release_all().await;
+    let report = desk.hands.run(&[typed("a")], None).await;
+    assert_eq!(failure(&report), None);
+}
+
+#[tokio::test]
+async fn waiting_ends_in_time_when_the_system_shows_nothing() {
+    let mut desk = desk();
+    let picture = desk.picture().await.id;
+    desk.screen.hang(true);
+    let wait = [Step::Wait {
+        at_most: Duration::from_millis(50),
+    }];
+    let run = desk.hands.run(&wait, Some(picture));
+    let report = tokio::time::timeout(Duration::from_secs(5), run).await;
+    let report = report.expect("the wait has an end");
+    assert_eq!((report.done, report.changed), (1, None));
+}
+
+#[tokio::test]
+async fn the_windows_are_listed_with_what_is_in_the_front_one() {
+    let mut desk = desk();
+    let sheet = desk.screen.add_window("Sheet");
+    let area = Region {
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+    };
+    let gone = desk.screen.add_field(sheet, Kind::Button, "Old", area);
+    desk.screen.remove_field(gone);
+    let cell = desk.screen.add_field(sheet, Kind::Text, "Cell", area);
+    assert_ne!(gone, cell, "a number is never given twice");
+    let elements = desk.hands.elements(None).await.expect("a list");
+    let names = |elements: &[Element]| -> Vec<String> {
+        elements
+            .iter()
+            .map(|element| element.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&elements), ["Letter", "Sheet", "Cell"]);
+    let element = elements[0].id;
+    desk.hands
+        .run(&[Step::PressElement { element }], None)
+        .await;
+    let elements = desk.hands.elements(None).await.expect("a list");
+    assert_eq!(names(&elements), ["Sheet", "Letter", "Text"]);
+}
+
+#[tokio::test]
+async fn a_click_hits_the_front_window() {
+    let mut desk = desk();
+    let sheet = desk.screen.add_window("Sheet");
+    let area = Region {
+        x: 100,
+        y: 100,
+        width: 200,
+        height: 40,
+    };
+    let cell = desk.screen.add_field(sheet, Kind::Text, "Cell", area);
+    desk.run(&[click(FIELD)]).await;
+    let clicks = |desk: &Desk| (desk.screen.clicks(desk.field), desk.screen.clicks(cell));
+    assert_eq!(clicks(&desk), (0, 1));
+    let elements = desk.hands.elements(None).await.expect("a list");
+    let letter = elements.iter().find(|element| element.name == "Letter");
+    let element = letter.expect("the window is listed").id;
+    desk.run(&[Step::PressElement { element }]).await;
+    let report = desk.run(&[click(FIELD), typed("a")]).await;
+    assert_eq!(failure(&report), None);
+    assert_eq!(clicks(&desk), (1, 1));
+    assert_eq!(desk.screen.text(desk.field), "a");
+}
