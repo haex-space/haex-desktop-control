@@ -125,7 +125,7 @@ impl Screen for Access {
         let monitor = self.monitor(to.screen)?;
         let x = monitor.x + to.x as i32;
         let y = monitor.y + to.y as i32;
-        self.watcher.watch.sent();
+        self.watcher.watch.sent((x, y));
         sys::mouse(Mouse::Move(x, y))
     }
 
@@ -194,7 +194,7 @@ impl Screen for Access {
     }
 
     async fn settled(&mut self) -> Result<(), Error> {
-        // Windows takes every input before the call for it returns.
+        // Windows takes every input before the call for it returns, and the start of a program is waited for.
         Ok(())
     }
 

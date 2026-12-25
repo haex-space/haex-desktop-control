@@ -1,6 +1,7 @@
 //! Every call to Windows, each in a function that is safe to call. Nothing outside this file is unsafe.
 #![allow(unsafe_code)]
 
+use std::cell::Cell;
 use std::time::Instant;
 
 use windows::Win32::Foundation::*;
@@ -448,7 +449,31 @@ pub(super) fn end_thread(thread: u32) {
 /// A window nobody sees, which hears of a lock, and the hook that hears of the pointer. They belong to their thread.
 pub(super) struct Ears {
     window: HWND,
-    hook: HHOOK,
+}
+
+thread_local! {
+    /// Set anew when it may be gone. It belongs to the thread that listens.
+    static HOOK: Cell<HHOOK> = const { Cell::new(HHOOK(std::ptr::null_mut())) };
+}
+
+/// Hears of the pointer from now on, in place of the hook that was there.
+fn hook() -> Result<(), Error> {
+    unhook();
+    // SAFETY: the procedure lives as long as the program.
+    let hook = unsafe {
+        let program = HINSTANCE::from(GetModuleHandleW(None).map_err(Error::system)?);
+        SetWindowsHookExW(WH_MOUSE_LL, Some(pointer), Some(program), 0).map_err(Error::system)?
+    };
+    HOOK.set(hook);
+    Ok(())
+}
+
+fn unhook() {
+    let hook = HOOK.replace(HHOOK::default());
+    if !hook.is_invalid() {
+        // SAFETY: made on this thread and used no more. If Windows took it away already, the call fails and nothing happens.
+        let _ = unsafe { UnhookWindowsHookEx(hook) };
+    }
 }
 
 impl Ears {
@@ -480,14 +505,10 @@ impl Ears {
                 None,
             )
             .map_err(Error::system)?;
-            let mut ears = Self {
-                window,
-                hook: HHOOK::default(),
-            };
+            let ears = Self { window };
             WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION)
                 .map_err(Error::system)?;
-            ears.hook = SetWindowsHookExW(WH_MOUSE_LL, Some(pointer), Some(program), 0)
-                .map_err(Error::system)?;
+            hook()?;
             if SetTimer(Some(window), 1, COMPARE, None) == 0 {
                 return Err(Error::system(windows::core::Error::from_thread()));
             }
@@ -509,11 +530,9 @@ impl Ears {
 
 impl Drop for Ears {
     fn drop(&mut self) {
-        // SAFETY: both were made on this thread and are used no more.
+        unhook();
+        // SAFETY: made on this thread and used no more.
         unsafe {
-            if !self.hook.is_invalid() {
-                let _ = UnhookWindowsHookEx(self.hook);
-            }
             let _ = WTSUnRegisterSessionNotification(self.window);
             let _ = DestroyWindow(self.window);
         }
@@ -536,8 +555,11 @@ unsafe extern "system" fn heard(window: HWND, kind: u32, what: WPARAM, more: LPA
         WM_TIMER => {
             let mut at = POINT::default();
             // SAFETY: the pointer is valid for the call.
-            if unsafe { GetCursorPos(&mut at) }.is_ok() {
-                watch::here(|watch| watch.seen(Instant::now(), (at.x, at.y)));
+            let known = unsafe { GetCursorPos(&mut at) }.is_ok();
+            let untold = |watch: &watch::Watch| watch.seen(Instant::now(), (at.x, at.y));
+            if known && watch::here(untold) == Some(true) {
+                // If it fails, the next movement tries again. Until then the comparison goes on.
+                let _ = hook();
             }
         }
         _ => {}

@@ -53,7 +53,8 @@ when the test says so.
 
 What it does not guarantee:
 
-- A program in a sandbox with a runtime directory of its own does not see the sessions of others.
+- A program in a sandbox with a runtime directory of its own does not see the sessions of others. Neither does one that runs
+  as another user on the same desktop.
 - Wayland does not tell who moved the pointer, only where it is. A movement of the user is not noticed where it ends at most 3
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
 - Windows lets nobody operate a program with higher rights, for example one started as administrator. Such a step fails and says

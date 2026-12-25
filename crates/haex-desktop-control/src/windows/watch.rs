@@ -24,6 +24,8 @@ pub(super) struct Watch {
 struct State {
     /// Where the last movement of the agent went, once the system has told of it.
     arrived: Option<(i32, i32)>,
+    /// Where the agent's movement goes that the system has not told of yet.
+    sent: Option<(i32, i32)>,
     /// Where the pointer was last known to rest.
     rest: Option<(i32, i32)>,
     /// Since when it is elsewhere without a report.
@@ -40,8 +42,10 @@ impl Watch {
     }
 
     /// Before a movement is sent: until the system tells of it, nobody knows where the pointer is.
-    pub(super) fn sent(&self) {
-        self.state().arrived = None;
+    pub(super) fn sent(&self, to: (i32, i32)) {
+        let mut state = self.state();
+        state.arrived = None;
+        state.sent = Some(to);
     }
 
     /// Where the agent's last movement arrived.
@@ -56,6 +60,7 @@ impl Watch {
             state.elsewhere = None;
             if own {
                 state.arrived = Some(to);
+                state.sent = None;
                 state.rest = Some(to);
                 false
             } else {
@@ -73,14 +78,23 @@ impl Watch {
     }
 
     /// Windows takes a hook away that was slow, without a word, and tells it nothing of windows with higher rights. So the
-    /// place of the pointer is compared now and then.
-    pub(super) fn seen(&self, now: Instant, at: (i32, i32)) {
+    /// place of the pointer is compared now and then. True if it moved and the hook told nothing: it may be gone.
+    pub(super) fn seen(&self, now: Instant, at: (i32, i32)) -> bool {
         let users = {
             let mut state = self.state();
+            // Exactly where the agent sent it.
+            if state.sent == Some(at) {
+                *state = State {
+                    arrived: Some(at),
+                    rest: Some(at),
+                    ..State::default()
+                };
+                return true;
+            }
             if state.rest.is_none_or(|rest| near(rest, at)) {
                 state.rest.get_or_insert(at);
                 state.elsewhere = None;
-                return;
+                return false;
             }
             let since = *state.elsewhere.get_or_insert(now);
             let users = now.duration_since(since) >= UNTOLD;
@@ -95,6 +109,7 @@ impl Watch {
         if users {
             self.ends.user_moved();
         }
+        users
     }
 }
 
@@ -104,11 +119,9 @@ thread_local! {
 }
 
 /// What the system calls on this thread goes to its watch.
-pub(super) fn here(what: impl FnOnce(&Watch)) {
+pub(super) fn here<T>(what: impl FnOnce(&Watch) -> T) -> Option<T> {
     let watch = HERE.with(|here| here.borrow().clone());
-    if let Some(watch) = watch {
-        what(&watch);
-    }
+    watch.map(|watch| what(&watch))
 }
 
 /// Dropping it ends the thread.
@@ -180,15 +193,31 @@ mod tests {
     #[test]
     fn a_pointer_that_is_elsewhere_for_a_while_was_moved_by_the_user() {
         let now = Instant::now();
-        assert!(!after(|watch| watch.seen(now, (500, 500))));
+        assert!(!after(|watch| assert!(!watch.seen(now, (500, 500)))));
         assert!(after(|watch| {
             watch.seen(now, (500, 500));
-            watch.seen(now + UNTOLD, (510, 500));
+            assert!(watch.seen(now + UNTOLD, (510, 500)));
         }));
         assert!(!after(|watch| {
             watch.seen(now, (500, 500));
             watch.moved((500, 500), true);
             watch.seen(now + UNTOLD, (500, 500));
         }));
+    }
+
+    #[test]
+    fn a_movement_of_the_agent_is_known_without_the_hook() {
+        let now = Instant::now();
+        let watch = Watch::default();
+        watch.moved((100, 100), true);
+        watch.sent((500, 500));
+        assert!(!watch.seen(now, (100, 100)), "not there yet");
+        assert_eq!(watch.pointer(), None);
+        assert!(watch.seen(now + UNTOLD, (500, 500)), "the hook is gone");
+        assert_eq!(watch.pointer(), Some((500, 500)));
+        // Once it is there, only the user can move it on.
+        assert!(!watch.seen(now + UNTOLD, (600, 500)));
+        assert!(watch.seen(now + 2 * UNTOLD, (600, 500)));
+        assert_eq!(watch.pointer(), None);
     }
 }
