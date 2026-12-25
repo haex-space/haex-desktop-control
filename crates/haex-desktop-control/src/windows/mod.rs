@@ -6,9 +6,11 @@ mod programs;
 mod sys;
 mod watch;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 
-use crate::backend::{Backend, MayStart, Press, Reports, Screen};
+use crate::backend::{Backend, MayAct, Press, Reports, Screen};
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::types::{
@@ -49,9 +51,9 @@ impl Backend for Windows {
             });
         }
         let monitors = sys::monitors()?;
-        let watcher = Watcher::start()?;
+        let watcher = Arc::new(Watcher::start()?);
         Ok(Box::new(Access {
-            elements: Elements::start(watcher.watch.clone())?,
+            elements: Elements::start(watcher.clone())?,
             watcher,
             monitors,
             down: Vec::new(),
@@ -60,11 +62,19 @@ impl Backend for Windows {
 }
 
 struct Access {
-    watcher: Watcher,
+    /// Shared with what is still operated when the access goes: until then the mouse has to be watched.
+    watcher: Arc<Watcher>,
     elements: Elements,
     monitors: Vec<Monitor>,
     /// The keys that are down, each with the stroke that pressed it.
     down: Vec<(Key, Stroke)>,
+}
+
+/// Nobody hears of it any more. That the watcher ends then is no news for its last session.
+impl Drop for Access {
+    fn drop(&mut self) {
+        self.watcher.watch.ends.forget();
+    }
 }
 
 impl Access {
@@ -202,20 +212,26 @@ impl Screen for Access {
         Ok(())
     }
 
-    async fn press_element(&mut self, element: ElementId) -> Result<(), Error> {
-        self.elements.press(element).await
+    async fn press_element(&mut self, element: ElementId, may_act: MayAct) -> Result<(), Error> {
+        self.elements.press(element, may_act).await
     }
 
-    async fn set_element_text(&mut self, element: ElementId, text: &str) -> Result<(), Error> {
-        self.elements.set_text(element, text).await
+    async fn set_element_text(
+        &mut self,
+        element: ElementId,
+        text: &str,
+        may_act: MayAct,
+    ) -> Result<(), Error> {
+        self.elements.set_text(element, text, may_act).await
     }
 
     async fn settled(&mut self) -> Result<(), Error> {
-        // Windows takes every input before the call for it returns, but an element may still be pressed.
-        self.elements.settled().await
+        // Windows takes every input before the call for it returns. An element that a slow program is just being told to press is
+        // no input, and what was not told yet when it was given up never is.
+        Ok(())
     }
 
-    async fn open_program(&mut self, name: &str, may_start: MayStart) -> Result<(), Error> {
+    async fn open_program(&mut self, name: &str, may_start: MayAct) -> Result<(), Error> {
         programs::open(name, may_start).await
     }
 }

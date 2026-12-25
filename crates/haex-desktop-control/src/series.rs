@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::time::{sleep, sleep_until};
 
-use crate::backend::{Press, Screen};
+use crate::backend::{MayAct, Press, Screen};
 use crate::control::{Control, Turn};
 use crate::error::Error;
 use crate::lock::HoldCheck;
@@ -291,17 +291,17 @@ impl Hands {
             }
             Step::Keys { keys } => self.keys(keys).await?,
             Step::PressElement { element } => {
-                self.may_act().await?;
-                self.screen.press_element(*element).await?;
+                let may_act = self.may_act_later().await?;
+                self.screen.press_element(*element, may_act).await?;
             }
             Step::SetElementText { element, text } => {
-                self.may_act().await?;
-                self.screen.set_element_text(*element, text).await?;
+                let may_act = self.may_act_later().await?;
+                self.screen
+                    .set_element_text(*element, text, may_act)
+                    .await?;
             }
             Step::OpenProgram { name } => {
-                self.may_act().await?;
-                let (control, turn, hold) = (self.control.clone(), self.turn, self.hold.clone());
-                let may_start = Box::new(move || may_act(&control, turn, &hold));
+                let may_start = self.may_act_later().await?;
                 self.screen.open_program(name, may_start).await?;
             }
             Step::Wait { at_most } => self.wait((*at_most).min(LONGEST_WAIT)).await?,
@@ -430,6 +430,13 @@ impl Hands {
     async fn may_act(&self) -> Result<(), Error> {
         tokio::task::yield_now().await;
         may_act(&self.control, self.turn, &self.hold)
+    }
+
+    /// Asks now, and gives the system the same question for the moment before it does something that takes a while to reach.
+    async fn may_act_later(&self) -> Result<MayAct, Error> {
+        self.may_act().await?;
+        let (control, turn, hold) = (self.control.clone(), self.turn, self.hold.clone());
+        Ok(Box::new(move || may_act(&control, turn, &hold)))
     }
 
     fn text_typed(&mut self) {

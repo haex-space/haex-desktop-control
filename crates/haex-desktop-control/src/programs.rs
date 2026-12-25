@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::backend::MayStart;
+use crate::backend::MayAct;
 use crate::error::Error;
 use crate::named::{Named, find, launch};
 
@@ -18,7 +18,7 @@ struct Program {
     directory: Option<String>,
 }
 
-pub(crate) async fn open(name: &str, may_start: MayStart) -> Result<(), Error> {
+pub(crate) async fn open(name: &str, may_start: MayAct) -> Result<(), Error> {
     let wanted = name.to_owned();
     let search = move || find(&installed(&folders(), &desktops()), &wanted);
     launch(search, may_start, start).await

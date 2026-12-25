@@ -171,8 +171,15 @@ pub(in crate::windows) struct Found {
     pub(in crate::windows) middle: Option<(i32, i32)>,
 }
 
+/// Asked right before something is done: getting there may take long.
+type Go<'a> = &'a dyn Fn() -> Result<(), Error>;
+
 /// The way to one element.
-pub(in crate::windows) struct Reach(IUIAutomationElement);
+pub(in crate::windows) struct Reach {
+    element: IUIAutomationElement,
+    /// As it was listed.
+    name: BSTR,
+}
 
 /// Undoes the start of COM. Every object has to be gone before.
 struct Com;
@@ -256,7 +263,7 @@ impl Automation {
     pub(in crate::windows) fn list(&self, window: Window) -> Result<Vec<Found>, Error> {
         let main = window.exists()?;
         let end = Instant::now() + LONGEST_LIST;
-        let mut all = self.within(main, end)?;
+        let mut all = self.within(main, end, MOST)?;
         // Chromium, also inside of other programs, lists its page only after somebody asked for the first time.
         let page = |all: &[Found]| {
             all.iter()
@@ -264,9 +271,13 @@ impl Automation {
         };
         if shows_page(main) {
             let asked = Instant::now();
-            while !page(&all) && asked.elapsed() < PAGE {
+            while !page(&all) && asked.elapsed() < PAGE && Instant::now() + PAGE / 10 < end {
                 std::thread::sleep(PAGE / 10);
-                all = self.within(main, end)?;
+                let again = self.within(main, end, MOST)?;
+                // One that ran out of time holds less.
+                if page(&again) || again.len() > all.len() {
+                    all = again;
+                }
             }
         }
         for other in visible()? {
@@ -276,7 +287,8 @@ impl Automation {
             let time = Instant::now() < end;
             if time && other != main && owner == main && Window::of(other).title().is_empty() {
                 // It may close at any moment.
-                all.extend(self.within(other, end).unwrap_or_default());
+                let more = self.within(other, end, MOST - all.len());
+                all.extend(more.unwrap_or_default());
             }
         }
         Ok(all)
@@ -284,7 +296,7 @@ impl Automation {
 
     /// Goes through the elements itself: the system's own search takes no end, and on a large page in Chromium it finds every
     /// element many times.
-    fn within(&self, window: HWND, end: Instant) -> Result<Vec<Found>, Error> {
+    fn within(&self, window: HWND, end: Instant, most: usize) -> Result<Vec<Found>, Error> {
         // SAFETY: the objects live on this thread.
         unsafe {
             let root = self.system.ElementFromHandle(window).map_err(failed)?;
@@ -293,7 +305,7 @@ impl Automation {
             // The last one is the next, so that the list follows the order in the window.
             let mut open = self.children(&root).map_err(failed)?;
             while let Some(element) = open.pop() {
-                if Instant::now() >= end || all.len() == MOST {
+                if Instant::now() >= end || all.len() == most {
                     tracing::warn!("a window has more elements than can be listed");
                     break;
                 }
@@ -302,12 +314,15 @@ impl Automation {
                     continue;
                 };
                 if !one.number.is_empty()
-                    && !seen.insert((one.number.clone(), one.kind, one.name.clone()))
+                    && !seen.insert((one.number.clone(), one.kind, one.name.clone(), one.middle))
                 {
                     continue;
                 }
+                // What is in a password field could be the password.
+                if !one.secret {
+                    open.extend(self.children(&element).unwrap_or_default());
+                }
                 all.push(one);
-                open.extend(self.children(&element).unwrap_or_default());
             }
             Ok(all)
         }
@@ -331,8 +346,9 @@ impl Automation {
     }
 
     /// Brings a window to the front.
-    pub(in crate::windows) fn raise(&self, window: Window) -> Result<(), Error> {
+    pub(in crate::windows) fn raise(&self, window: Window, go: Go) -> Result<(), Error> {
         let handle = window.exists()?;
+        go()?;
         // SAFETY: the objects live on this thread.
         unsafe {
             if IsIconic(handle).as_bool() {
@@ -420,19 +436,17 @@ unsafe fn found(element: IUIAutomationElement, end: Instant) -> windows::core::R
                 place.top + (place.bottom - place.top) / 2,
             )
         });
+        let name = element.CachedName().unwrap_or_default();
         Ok(Found {
             number: number_of(&element)?,
             kind: kind.0,
-            name: element
-                .CachedName()
-                .map(|name| text(&name))
-                .unwrap_or_default(),
+            name: text(&name),
             secret,
             value,
             press: enabled && press && !by_mouse,
             set_text: enabled && has_value && !is(UIA_ValueIsReadOnlyPropertyId),
             middle,
-            element: Reach(element),
+            element: Reach { element, name },
         })
     }
 }
@@ -514,17 +528,40 @@ unsafe fn click(element: &IUIAutomationElement) -> bool {
 }
 
 impl Reach {
+    /// Programs use an element again for something else, for example for another row of a list that was scrolled.
+    fn is_same(&self) -> Result<(), Error> {
+        // SAFETY: the element is from this thread, as `Automation` is.
+        let name = unsafe { self.element.CurrentName() }.map_err(failed)?;
+        if name == self.name {
+            Ok(())
+        } else {
+            Err(Error::ElementGone)
+        }
+    }
+
+    fn is_enabled(&self) -> Result<(), Error> {
+        // SAFETY: the element is from this thread, as `Automation` is.
+        if unsafe { self.element.CurrentIsEnabled() }
+            .map_err(failed)?
+            .as_bool()
+        {
+            Ok(())
+        } else {
+            Err(invalid("the element is disabled"))
+        }
+    }
+
     /// By the first of the ways the element offers.
-    pub(in crate::windows) fn press(&self) -> Result<(), Error> {
-        let element = &self.0;
+    pub(in crate::windows) fn press(&self, go: Go) -> Result<(), Error> {
+        let element = &self.element;
+        let go = || self.is_same().and_then(|()| go());
         // SAFETY: the element is from this thread, as `Automation` is.
         unsafe {
-            if !element.CurrentIsEnabled().map_err(failed)?.as_bool() {
-                return Err(invalid("the element is disabled"));
-            }
+            self.is_enabled()?;
             let invoke =
                 element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId);
             if let Ok(way) = invoke {
+                go()?;
                 return if click(element) {
                     Ok(())
                 } else {
@@ -535,11 +572,13 @@ impl Reach {
                 UIA_SelectionItemPatternId,
             );
             if let Ok(way) = select {
+                go()?;
                 return way.Select().map_err(failed);
             }
             let toggle =
                 element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId);
             if let Ok(way) = toggle {
+                go()?;
                 return way.Toggle().map_err(failed);
             }
             let expand = element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
@@ -547,6 +586,7 @@ impl Reach {
             );
             if let Ok(way) = expand {
                 let open = way.CurrentExpandCollapseState().map_err(failed)?;
+                go()?;
                 let done = if open == ExpandCollapseState_Expanded {
                     way.Collapse()
                 } else {
@@ -556,6 +596,7 @@ impl Reach {
             }
             let kind = element.CurrentControlType().map_err(failed)?;
             if kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId {
+                go()?;
                 return element.SetFocus().map_err(failed);
             }
             let old = element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
@@ -566,22 +607,24 @@ impl Reach {
                     .CurrentDefaultAction()
                     .is_ok_and(|action| !action.is_empty())
             {
+                go()?;
                 return way.DoDefaultAction().map_err(failed);
             }
         }
         Err(invalid("the element cannot be pressed"))
     }
 
-    pub(in crate::windows) fn set_text(&self, text: &str) -> Result<(), Error> {
+    pub(in crate::windows) fn set_text(&self, text: &str, go: Go) -> Result<(), Error> {
+        self.is_enabled()?;
         // SAFETY: the element is from this thread, as `Automation` is.
         unsafe {
             let way = self
-                .0
+                .element
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId);
             // Without this way the program gives none, which is no error of the call.
             let Ok(way) = way else {
                 // Tells a missing element from a missing way.
-                self.0.CurrentControlType().map_err(failed)?;
+                self.element.CurrentControlType().map_err(failed)?;
                 return Err(invalid(
                     "the element takes no text this way. Press it and type",
                 ));
@@ -589,9 +632,11 @@ impl Reach {
             if way.CurrentIsReadOnly().map_err(failed)?.as_bool() {
                 return Err(invalid("the element can only be read"));
             }
-            let secret = self.0.CurrentIsPassword().map_or(true, BOOL::as_bool);
+            let secret = self.element.CurrentIsPassword().map_or(true, BOOL::as_bool);
             let value = || way.CurrentValue().map(|value| self::text(&value));
             let before = if secret { None } else { value().ok() };
+            self.is_same()?;
+            go()?;
             way.SetValue(&BSTR::from(text)).map_err(failed)?;
             // Some programs say yes and do nothing.
             let ignored = || {

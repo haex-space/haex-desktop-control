@@ -10,7 +10,7 @@ use crate::ends::Ends;
 use crate::error::Error;
 
 /// While an element is operated, and no longer than this, the mouse of other programs is held back.
-const OPERATED: Duration = Duration::from_secs(1);
+const OPERATED: Duration = Duration::from_secs(4);
 /// What an element does with the mouse comes this much later at most.
 const LATE: Duration = Duration::from_millis(100);
 /// A hand on the desk moves the mouse a little without meaning to, in pixels.
@@ -38,6 +38,16 @@ struct State {
     operated: Option<Instant>,
     /// Whether it was.
     held_back: bool,
+    /// The buttons whose press was held back. Of these the release is too, and of no others: they would stay down.
+    buttons: Vec<u32>,
+}
+
+/// What another program does with the mouse, and with which button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Foreign {
+    Down(u32),
+    Up(u32),
+    Other,
 }
 
 /// An element is being operated. Windows presses some of them by moving the pointer there and clicking, whatever is there by
@@ -45,6 +55,11 @@ struct State {
 pub(super) struct Operating(Arc<Watch>);
 
 impl Operating {
+    /// The time counts from here, right before the element is pressed.
+    pub(super) fn go(&self) {
+        self.0.state().operated = Some(Instant::now() + OPERATED);
+    }
+
     /// Whether the mouse was held back, so that the element may have done only a part or nothing.
     pub(super) fn wanted_mouse(&self) -> bool {
         self.0.state().held_back
@@ -105,9 +120,18 @@ impl Watch {
     }
 
     /// The system tells of something another program does with the mouse. True if that must not happen now.
-    pub(super) fn holds_back(&self) -> bool {
+    pub(super) fn holds_back(&self, what: Foreign) -> bool {
         let mut state = self.state();
+        if let Foreign::Up(button) = what {
+            let at = state.buttons.iter().position(|down| *down == button);
+            return at.map(|at| state.buttons.remove(at)).is_some();
+        }
         let now = state.operated.is_some_and(|end| Instant::now() < end);
+        if let Foreign::Down(button) = what
+            && now
+        {
+            state.buttons.push(button);
+        }
         state.held_back |= now;
         now
     }
@@ -149,6 +173,7 @@ impl Watch {
                     rest: Some(at),
                     operated: state.operated,
                     held_back: state.held_back,
+                    buttons: std::mem::take(&mut state.buttons),
                     ..State::default()
                 };
                 return true;
@@ -165,6 +190,7 @@ impl Watch {
                     rest: Some(at),
                     operated: state.operated,
                     held_back: state.held_back,
+                    buttons: std::mem::take(&mut state.buttons),
                     ..State::default()
                 };
             }
@@ -225,7 +251,6 @@ impl Watcher {
 
 impl Drop for Watcher {
     fn drop(&mut self) {
-        self.watch.ends.forget();
         sys::end_thread(self.thread);
     }
 }
@@ -258,15 +283,20 @@ mod tests {
     #[test]
     fn the_mouse_of_programs_is_held_back_while_an_element_is_operated() {
         let watch = Arc::new(Watch::default());
-        assert!(!watch.holds_back());
+        assert!(!watch.holds_back(Foreign::Down(1)));
         let operating = watch.operating();
         assert!(!operating.wanted_mouse());
-        assert!(watch.holds_back());
+        assert!(!watch.holds_back(Foreign::Up(1)), "it was pressed before");
+        assert!(!operating.wanted_mouse());
+        assert!(watch.holds_back(Foreign::Other));
         assert!(operating.wanted_mouse());
+        assert!(watch.holds_back(Foreign::Down(1)));
         drop(operating);
-        assert!(watch.holds_back(), "it may come late");
+        assert!(watch.holds_back(Foreign::Other), "it may come late");
         std::thread::sleep(LATE);
-        assert!(!watch.holds_back());
+        assert!(!watch.holds_back(Foreign::Other));
+        assert!(watch.holds_back(Foreign::Up(1)), "nobody pressed it");
+        assert!(!watch.holds_back(Foreign::Up(1)));
         assert!(!watch.operating().wanted_mouse(), "that was the one before");
     }
 

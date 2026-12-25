@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::backend::MayStart;
+use crate::backend::MayAct;
 use crate::error::Error;
 
 /// A program as the system lists it.
@@ -70,7 +70,7 @@ impl Drop for Call {
 /// started. Given up later, the program may still appear: the system cannot take a start back.
 pub(crate) async fn launch<P: 'static>(
     find: impl FnOnce() -> Result<P, Error> + Send + 'static,
-    may_start: MayStart,
+    may_start: MayAct,
     start: impl FnOnce(&P) -> Result<(), Error> + Send + 'static,
 ) -> Result<(), Error> {
     let decision = Decision::default();

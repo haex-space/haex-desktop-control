@@ -7,7 +7,8 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 
 use super::sys::elements::{Automation, Found, Reach, Window, front, windows};
-use super::watch::Watch;
+use super::watch::Watcher;
+use crate::backend::MayAct;
 use crate::error::Error;
 use crate::types::{Element, ElementId, WindowId};
 
@@ -28,13 +29,11 @@ type Job = Box<dyn FnOnce(&mut Known) + Send>;
 /// Dropping it ends the thread, after what it does at the moment.
 pub(super) struct Elements {
     jobs: mpsc::Sender<Job>,
-    /// Everything that operates an element holds one more until it is done.
-    operating: Arc<()>,
-    watch: Arc<Watch>,
+    watcher: Arc<Watcher>,
 }
 
 impl Elements {
-    pub(super) fn start(watch: Arc<Watch>) -> Result<Self, Error> {
+    pub(super) fn start(watcher: Arc<Watcher>) -> Result<Self, Error> {
         let (jobs, work) = mpsc::channel::<Job>();
         let (tell, told) = mpsc::channel();
         std::thread::Builder::new()
@@ -51,96 +50,101 @@ impl Elements {
             })
             .map_err(Error::system)?;
         told.recv().map_err(|_| ended())??;
-        Ok(Self {
-            jobs,
-            operating: Arc::new(()),
-            watch,
-        })
+        Ok(Self { jobs, watcher })
     }
 
-    /// Given up before its turn, nothing is done.
+    /// `what` may ask whether somebody still waits. Given up before its turn, nothing is done.
     async fn ask<T: Send + 'static>(
         &self,
-        what: impl FnOnce(&mut Known) -> Result<T, Error> + Send + 'static,
+        what: impl FnOnce(&mut Known, &dyn Fn() -> bool) -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Error> {
         let (answer, answered) = oneshot::channel();
         let job = move |known: &mut Known| {
             if !answer.is_closed() {
-                let _ = answer.send(what(known));
+                let done = what(known, &|| !answer.is_closed());
+                let _ = answer.send(done);
             }
         };
         self.jobs.send(Box::new(job)).map_err(|_| ended())?;
         let answered = tokio::time::timeout(PATIENCE, answered).await;
         answered
             .map_err(|_| {
-                Error::system(
-                    "a program does not answer. Without its elements, a picture may still help",
-                )
+                Error::system("a program does not answer. A picture may show what became of it")
             })?
             .map_err(|_| ended())?
     }
 
+    /// `what` gets a question to ask right before it does something, because all before that may take long.
     async fn operate(
         &self,
-        what: impl FnOnce(&mut Known) -> Result<(), Error> + Send + 'static,
+        may_act: MayAct,
+        what: impl FnOnce(&Known, &dyn Fn() -> Result<(), Error>) -> Result<(), Error> + Send + 'static,
     ) -> Result<(), Error> {
-        let (operating, watch) = (self.operating.clone(), self.watch.clone());
-        self.ask(move |known| {
-            let mouse = watch.operating();
-            let mut done = what(known);
+        let watcher = self.watcher.clone();
+        self.ask(move |known, waited_for| {
+            let mouse = watcher.watch.operating();
+            let go = || {
+                if !waited_for() {
+                    return Err(Error::Stopped);
+                }
+                may_act()?;
+                mouse.go();
+                Ok(())
+            };
+            let done = what(known, &go);
             if mouse.wanted_mouse() {
-                done = Err(Error::InvalidStep {
-                    what: "Windows wanted to click on this element, which was held back. See what changed, and click at its position if needed"
+                return Err(Error::InvalidStep {
+                    what: "Windows wanted to click on this element, which was held back. It may have worked all the same: look \
+                           first, and click at its position if it did not"
                         .into(),
                 });
             }
-            drop(mouse);
-            drop(operating);
             done
         })
         .await
     }
 
     pub(super) async fn list(&self, window: Option<WindowId>) -> Result<Vec<Placed>, Error> {
-        self.ask(move |known| known.list(window)).await
+        self.ask(move |known, _| known.list(window)).await
     }
 
-    pub(super) async fn press(&self, element: ElementId) -> Result<(), Error> {
-        self.operate(move |known| match known.items.get(&element.0) {
-            Some(Item::Window(window)) => {
-                window.reaches()?;
-                known.automation.raise(*window)
+    pub(super) async fn press(&self, element: ElementId, may_act: MayAct) -> Result<(), Error> {
+        self.operate(may_act, move |known, go| {
+            match known.items.get(&element.0) {
+                Some(Item::Window(window)) => {
+                    window.reaches()?;
+                    known.automation.raise(*window, go)
+                }
+                Some(Item::Element { window, reach, .. }) => {
+                    window.reaches()?;
+                    reach.press(go)
+                }
+                None => Err(Error::ElementGone),
             }
-            Some(Item::Element { window, reach, .. }) => {
-                window.reaches()?;
-                reach.press()
-            }
-            None => Err(Error::ElementGone),
         })
         .await
     }
 
-    pub(super) async fn set_text(&self, element: ElementId, text: &str) -> Result<(), Error> {
+    pub(super) async fn set_text(
+        &self,
+        element: ElementId,
+        text: &str,
+        may_act: MayAct,
+    ) -> Result<(), Error> {
         let text = text.to_owned();
-        self.operate(move |known| match known.items.get(&element.0) {
-            Some(Item::Element { window, reach, .. }) => {
-                window.reaches()?;
-                reach.set_text(&text)
+        self.operate(may_act, move |known, go| {
+            match known.items.get(&element.0) {
+                Some(Item::Element { window, reach, .. }) => {
+                    window.reaches()?;
+                    reach.set_text(&text, go)
+                }
+                Some(Item::Window(_)) => Err(Error::InvalidStep {
+                    what: "a window takes no text".into(),
+                }),
+                None => Err(Error::ElementGone),
             }
-            Some(Item::Window(_)) => Err(Error::InvalidStep {
-                what: "a window takes no text".into(),
-            }),
-            None => Err(Error::ElementGone),
         })
         .await
-    }
-
-    /// Returns when no element is operated any more, also by what was given up. A list changes nothing and is not waited for.
-    pub(super) async fn settled(&self) -> Result<(), Error> {
-        if Arc::strong_count(&self.operating) == 1 {
-            return Ok(());
-        }
-        self.ask(|_| Ok(())).await
     }
 }
 
@@ -166,6 +170,7 @@ type Place = (String, Option<(i32, i32)>);
 enum Number {
     Window(Window),
     Element {
+        window: Window,
         number: Vec<i32>,
         kind: i32,
         /// Name and place, only where several things have the same number: the wrong one must not be pressed.
@@ -256,6 +261,7 @@ impl Known {
             list: self.lists,
         };
         let number = Number::Element {
+            window,
             number: found.number,
             kind: found.kind,
             apart: apart.then(|| (found.name.clone(), found.middle)),

@@ -41,8 +41,8 @@ pub enum Error {
     /// The pointer did not arrive, so nothing was pressed.
     #[error("the pointer did not reach the position")]
     PointerNotThere,
-    /// The element no longer exists.
-    #[error("the element no longer exists")]
+    /// The element no longer exists, or is something else by now.
+    #[error("the element no longer exists or has another name now. List the elements again")]
     ElementGone,
     /// No program, or more than one, has this name.
     #[error("no single program is called {name:?}{}", list(.matches))]
