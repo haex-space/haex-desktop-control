@@ -1,0 +1,194 @@
+//! Hears every movement of the pointer and the lock of the screen, on a thread that does nothing else: Windows holds up the
+//! mouse until a hook has answered.
+
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+use super::sys;
+use crate::ends::Ends;
+use crate::error::Error;
+
+/// A hand on the desk moves the mouse a little without meaning to, in pixels.
+const TOLERANCE: i32 = 3;
+/// How long the pointer may be elsewhere than the last report said before that counts as a movement of the user.
+const UNTOLD: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+pub(super) struct Watch {
+    pub(super) ends: Ends,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Where the last movement of the agent went, once the system has told of it.
+    arrived: Option<(i32, i32)>,
+    /// Where the pointer was last known to rest.
+    rest: Option<(i32, i32)>,
+    /// Since when it is elsewhere without a report.
+    elsewhere: Option<Instant>,
+}
+
+fn near(one: (i32, i32), other: (i32, i32)) -> bool {
+    (one.0 - other.0).abs() <= TOLERANCE && (one.1 - other.1).abs() <= TOLERANCE
+}
+
+impl Watch {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Before a movement is sent: until the system tells of it, nobody knows where the pointer is.
+    pub(super) fn sent(&self) {
+        self.state().arrived = None;
+    }
+
+    /// Where the agent's last movement arrived.
+    pub(super) fn pointer(&self) -> Option<(i32, i32)> {
+        self.state().arrived
+    }
+
+    /// The system tells of a movement and whether this library made it.
+    pub(super) fn moved(&self, to: (i32, i32), own: bool) {
+        let users = {
+            let mut state = self.state();
+            state.elsewhere = None;
+            if own {
+                state.arrived = Some(to);
+                state.rest = Some(to);
+                false
+            } else {
+                let users = state.rest.is_some_and(|rest| !near(rest, to));
+                if users || state.rest.is_none() {
+                    state.rest = Some(to);
+                    state.arrived = None;
+                }
+                users
+            }
+        };
+        if users {
+            self.ends.user_moved();
+        }
+    }
+
+    /// Windows takes a hook away that was slow, without a word, and tells it nothing of windows with higher rights. So the
+    /// place of the pointer is compared now and then.
+    pub(super) fn seen(&self, now: Instant, at: (i32, i32)) {
+        let users = {
+            let mut state = self.state();
+            if state.rest.is_none_or(|rest| near(rest, at)) {
+                state.rest.get_or_insert(at);
+                state.elsewhere = None;
+                return;
+            }
+            let since = *state.elsewhere.get_or_insert(now);
+            let users = now.duration_since(since) >= UNTOLD;
+            if users {
+                *state = State {
+                    rest: Some(at),
+                    ..State::default()
+                };
+            }
+            users
+        };
+        if users {
+            self.ends.user_moved();
+        }
+    }
+}
+
+thread_local! {
+    /// The hook has no other way to its watch. Windows calls it on the thread that installed it.
+    static HERE: RefCell<Option<Arc<Watch>>> = const { RefCell::new(None) };
+}
+
+/// What the system calls on this thread goes to its watch.
+pub(super) fn here(what: impl FnOnce(&Watch)) {
+    let watch = HERE.with(|here| here.borrow().clone());
+    if let Some(watch) = watch {
+        what(&watch);
+    }
+}
+
+/// Dropping it ends the thread.
+pub(super) struct Watcher {
+    pub(super) watch: Arc<Watch>,
+    thread: u32,
+}
+
+impl Watcher {
+    pub(super) fn start() -> Result<Self, Error> {
+        let watch = Arc::new(Watch::default());
+        let (tell, told) = mpsc::channel();
+        let own = watch.clone();
+        std::thread::Builder::new()
+            .name("haex-desktop-watch".into())
+            .spawn(move || {
+                HERE.with(|here| *here.borrow_mut() = Some(own.clone()));
+                let ears = match sys::Ears::open() {
+                    Ok(ears) => ears,
+                    Err(error) => return drop(tell.send(Err(error))),
+                };
+                // Registered before, so that a lock that comes meanwhile is not missed.
+                own.ends.locked(sys::is_locked());
+                if tell.send(Ok(sys::this_thread())).is_ok() {
+                    ears.listen();
+                }
+                // Whoever has the access hears nothing any more from here on.
+                own.ends.sharing_ended();
+            })
+            .map_err(Error::system)?;
+        let thread = told
+            .recv()
+            .map_err(|_| Error::system("the thread that watches the user ended"))??;
+        Ok(Self { watch, thread })
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        sys::end_thread(self.thread);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the user was noticed.
+    fn after(what: impl FnOnce(&Watch)) -> bool {
+        let watch = Watch::default();
+        watch.moved((100, 100), true);
+        what(&watch);
+        // What the user did takes the pointer away from the agent.
+        watch.pointer().is_none()
+    }
+
+    #[test]
+    fn a_movement_is_the_agents_only_if_it_made_it() {
+        assert!(!after(|watch| watch.moved((500, 500), true)));
+        assert!(after(|watch| watch.moved((500, 500), false)));
+        assert!(
+            !after(|watch| watch.moved((102, 99), false)),
+            "a shaking desk"
+        );
+        let slowly = |watch: &Watch| (1..6).for_each(|x| watch.moved((100 + x, 100), false));
+        assert!(after(slowly));
+    }
+
+    #[test]
+    fn a_pointer_that_is_elsewhere_for_a_while_was_moved_by_the_user() {
+        let now = Instant::now();
+        assert!(!after(|watch| watch.seen(now, (500, 500))));
+        assert!(after(|watch| {
+            watch.seen(now, (500, 500));
+            watch.seen(now + UNTOLD, (510, 500));
+        }));
+        assert!(!after(|watch| {
+            watch.seen(now, (500, 500));
+            watch.moved((500, 500), true);
+            watch.seen(now + UNTOLD, (500, 500));
+        }));
+    }
+}

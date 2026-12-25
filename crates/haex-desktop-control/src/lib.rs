@@ -3,11 +3,11 @@
 mod backend;
 mod caller;
 mod control;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod ends;
 mod error;
 mod lock;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod named;
 #[cfg(target_os = "linux")]
 mod own_movement;
@@ -21,6 +21,8 @@ pub mod stand_in;
 mod types;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(windows)]
+mod windows;
 
 use std::sync::Arc;
 
@@ -46,7 +48,11 @@ pub fn system() -> Result<Arc<dyn Backend>, Error> {
             reason: "only desktops with Wayland are supported yet".into(),
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Ok(Arc::new(windows::Windows))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     Err(Error::Unsupported {
         reason: format!("{} is not supported yet", std::env::consts::OS),
     })

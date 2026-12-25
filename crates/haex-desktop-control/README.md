@@ -3,10 +3,13 @@
 Lets a program see the screen and operate pointer and keyboard, with a stop that works. It knows no model, no provider and no
 approvals: those are the business of the program that uses it.
 
-**State**: the rules, a stand-in for tests, and Linux with Wayland, tried on COSMIC only. It needs a portal that opens the
-direct way for input (`ConnectToEIS`) and tells where the pointer is, and `login1`, which tells when the screen is locked.
-Without `ei_text` there is no keyboard. Elements cannot be listed yet. On every other
-system `system()` answers `Unsupported`.
+**State**: the rules, a stand-in for tests, Linux with Wayland and Windows. Elements cannot be listed yet. On every other system
+`system()` answers `Unsupported`.
+
+- **Linux** was tried on COSMIC only. It needs a portal that opens the direct way for input (`ConnectToEIS`) and tells where the
+  pointer is, and `login1`, which tells when the screen is locked. Without `ei_text` there is no keyboard.
+- **Windows** was tried on Windows 11 with one screen. It asks the user nothing: any program may do this there, so the program that
+  uses this library has to ask.
 
 ## Use
 
@@ -53,6 +56,9 @@ What it does not guarantee:
 - A program in a sandbox with a runtime directory of its own does not see the sessions of others.
 - Wayland does not tell who moved the pointer, only where it is. A movement of the user is not noticed where it ends at most 3
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
+- Windows lets nobody operate a program with higher rights, for example one started as administrator. Such a step fails and says
+  so, and while such a window is in front, so does every other one.
+- On Windows a program may open behind the others when the system does not let it come to the front. Look before you go on.
 
 ## License
 
