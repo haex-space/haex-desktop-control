@@ -162,6 +162,7 @@ impl Watcher {
 
 impl Drop for Watcher {
     fn drop(&mut self) {
+        self.watch.ends.forget();
         sys::end_thread(self.thread);
     }
 }

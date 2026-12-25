@@ -245,7 +245,26 @@ pub(super) struct Layout(HKL);
 /// The layout of the window that gets the keys.
 pub(super) fn layout_in_front() -> Layout {
     // SAFETY: a window that is gone gives the layout of this thread.
-    Layout(unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) })
+    let layout =
+        unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
+    if !layout.is_invalid() {
+        return Layout(layout);
+    }
+    // Windows does not tell that of a console. SAFETY: 0 is this thread.
+    Layout(unsafe { GetKeyboardLayout(0) })
+}
+
+#[cfg(test)]
+pub(super) fn load(name: &str) -> Layout {
+    let name: Vec<u16> = format!("{name}\0").encode_utf16().collect();
+    // SAFETY: the text ends with a zero and lives as long as the call.
+    let layout = unsafe { LoadKeyboardLayoutW(PCWSTR(name.as_ptr()), KLF_NOTELLSHELL) };
+    Layout(layout.expect("Windows brings this layout"))
+}
+
+/// The key of a digit is named by it, whatever it writes.
+pub(super) fn digit(digit: char, layout: Layout) -> Stroke {
+    stroke(VIRTUAL_KEY(digit as u16), layout)
 }
 
 pub(super) fn layouts() -> Vec<Layout> {

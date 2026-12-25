@@ -153,7 +153,8 @@ impl Screen for Access {
         if press == Press::Down {
             sys::reaches_pointer()?;
         }
-        sys::mouse(Mouse::Button(button, press))
+        sys::mouse(Mouse::Button(button, press))?;
+        released(press)
     }
 
     async fn scroll(&mut self, right: i32, down: i32) -> Result<(), Error> {
@@ -181,6 +182,7 @@ impl Screen for Access {
             return Ok(());
         };
         sys::key(self.down[index].1, press)?;
+        released(press)?;
         self.down.remove(index);
         Ok(())
     }
@@ -200,6 +202,15 @@ impl Screen for Access {
 
     async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
         programs::open(name, may_start).await
+    }
+}
+
+/// A window with higher rights may have come to the front since the press. Windows then drops the release without a word, and what
+/// was pressed stays down.
+fn released(press: Press) -> Result<(), Error> {
+    match press {
+        Press::Down => Ok(()),
+        Press::Up => sys::reaches_front(),
     }
 }
 

@@ -21,28 +21,32 @@ pub(super) fn find(key: Key, with: With) -> Result<Stroke, Error> {
     let Key::Character(character) = key else {
         return named(key).map(|code| sys::stroke(code, layout));
     };
+    written(character, with, layout, &sys::layouts()).ok_or_else(|| Error::InvalidStep {
+        what: format!(
+            "the user's keyboard has no key of its own for {key:?}: type it as text, or name the keys that write it"
+        ),
+    })
+}
+
+fn written(character: char, with: With, layout: Layout, all: &[Layout]) -> Option<Stroke> {
     // Together with others, S is the key with the S on it. Alone it would write an s.
     let mut small = character.to_lowercase();
     let character = match (small.next(), small.next()) {
         (Some(small), None) if with != With::Nothing => small,
         _ => character,
     };
-    let others = || {
-        let all = if with == With::Shortcut {
-            sys::layouts()
-        } else {
-            Vec::new()
-        };
-        all.into_iter()
-            .find_map(|other| in_layout(character, other))
+    let found = in_layout(character, layout);
+    if with != With::Shortcut {
+        return found;
+    }
+    let others = || all.iter().find_map(|other| in_layout(character, *other));
+    // A French keyboard writes digits with shift only, but programs take the key for them without it too.
+    let digit = || {
+        character
+            .is_ascii_digit()
+            .then(|| sys::digit(character, layout))
     };
-    in_layout(character, layout)
-        .or_else(others)
-        .ok_or_else(|| Error::InvalidStep {
-            what: format!(
-                "the user's keyboard has no key of its own for {key:?}: type it as text, or name the keys that write it"
-            ),
-        })
+    found.or_else(others).or_else(digit)
 }
 
 /// Only a key that writes the character without another one.
@@ -78,4 +82,23 @@ fn named(key: Key) -> Result<VIRTUAL_KEY, Error> {
         Key::Alt => VK_LMENU,
         Key::Super => VK_LWIN,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_finds_its_key_on_every_keyboard() {
+        let [french, russian, german] = ["0000040C", "00000419", "00000407"].map(sys::load);
+        let all = [russian, german];
+        let digit = Some(sys::digit('1', french));
+        assert_eq!(written('1', With::Shortcut, french, &[french]), digit);
+        assert_eq!(written('1', With::Nothing, french, &[french]), None);
+        assert!(written('s', With::Shortcut, russian, &all).is_some());
+        assert_eq!(written('s', With::Nothing, russian, &all), None);
+        // Needs the key AltGr.
+        assert_eq!(written('@', With::Shortcut, german, &[german]), None);
+        assert!(written('S', With::Shift, german, &[german]).is_some());
+    }
 }

@@ -33,6 +33,12 @@ impl Ends {
         }
     }
 
+    /// Nobody has the access any more: that it ends now is no news for its last session.
+    #[cfg(windows)]
+    pub(crate) fn forget(&self) {
+        self.state().reports = None;
+    }
+
     pub(crate) fn sharing_ended(&self) {
         let reports = {
             let mut state = self.state();
