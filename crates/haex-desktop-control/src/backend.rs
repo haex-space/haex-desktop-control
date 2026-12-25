@@ -40,6 +40,9 @@ pub trait Screen: Send {
     }
 
     /// From now on, what the system reports goes there and no longer to an earlier one.
+    ///
+    /// An access can pass from one session to the next. If its sharing has ended by now, report that at once, before this
+    /// returns: the earlier session may no longer have been there to hear it.
     fn report_to(&mut self, reports: Reports);
 
     /// The whole screen as it looks now, without the pointer.

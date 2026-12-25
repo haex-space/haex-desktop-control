@@ -33,7 +33,8 @@ when the test says so.
   own the session whether an agent is at work.
 - **A stop holds.** `stop` works from any thread and never waits. It is checked before every single input, also between two
   characters, and what is held is released. The same happens when the session is dropped, when nobody waits for a series any
-  more, and when the calling program hangs for 5 seconds.
+  more, and when the calling program hangs for 5 seconds during a series. A program that hangs without a series sends nothing,
+  but keeps the device until it ends.
 - **A question to the user holds the agent back.** While any program has a `DeviceHold`, no session gets anything through.
 - **A position belongs to a picture.** It must be the last one, and the place must still look as it did there.
 - **A click needs a pointer that arrived.** Otherwise nothing is pressed.

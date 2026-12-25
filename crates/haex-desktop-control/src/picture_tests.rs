@@ -141,3 +141,11 @@ fn only_a_clear_difference_near_the_place_counts() {
         "the screen has another size"
     );
 }
+
+#[test]
+fn a_size_no_picture_can_have_is_refused() {
+    for (width, height) in [(u32::MAX, u32::MAX), (1 << 31, 1 << 31), (0, 5), (2, 2)] {
+        let frame = Frame::new(width, height, Vec::new());
+        assert!(frame.is_err(), "{width} x {height}");
+    }
+}
