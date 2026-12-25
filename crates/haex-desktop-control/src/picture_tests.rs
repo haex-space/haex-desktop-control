@@ -150,7 +150,7 @@ fn pixels(area: Region) -> impl Iterator<Item = (u32, u32)> {
 /// COSMIC paints it into the picture on some devices, and a second click at the same place failed.
 #[test]
 fn a_painted_pointer_is_no_change() {
-    let (place, tip) = (area(100, 100, 14, 14), area(150, 100, 14, 14));
+    let (place, tip) = (area(100, 100, 14, 14), area(118, 104, 14, 14));
     let region = Some(area(50, 40, 300, 200));
     let at = Position {
         screen: SCREEN,

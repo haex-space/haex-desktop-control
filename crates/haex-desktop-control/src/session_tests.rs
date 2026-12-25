@@ -198,12 +198,9 @@ async fn a_series_nobody_waits_for_ends_and_the_session_goes_on() {
     }];
     let report = session.run(&enter, None).await;
     assert_eq!(error(&report), None);
-    // The text alone would be four million.
+    // The whole text is twenty thousand.
     let count = desk.screen.inputs().len();
-    assert!(
-        count < 3_000_000,
-        "the text was written to its end: {count}"
-    );
+    assert!(count < 1000, "the text was written to its end: {count}");
     assert!(!desk.screen.holds_anything());
 }
 

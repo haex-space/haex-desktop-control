@@ -93,12 +93,19 @@ fn check_texts(steps: &[Step]) -> Result<(), Error> {
                 what: "a character that no key can write".into(),
             });
         }
-        count += pieces(text).len();
-    }
-    if count > MOST_PIECES {
+        // No text that long fits, so it need not be cut to know that.
+        let long = text.chars().nth(PIECE * MOST_PIECES).is_some();
+        count += if long {
+            MOST_PIECES + 1
+        } else {
+            pieces(text).len()
+        };
+        if count <= MOST_PIECES {
+            continue;
+        }
         return Err(Error::InvalidStep {
             what: format!(
-                "too much text at once: {count} pieces, {MOST_PIECES} are allowed. A piece has up to {PIECE} \
+                "too much text at once: {MOST_PIECES} pieces are allowed. A piece has up to {PIECE} \
                  characters, a line end or a tab is one of its own. Look whether the text arrives, then go on"
             ),
         });
