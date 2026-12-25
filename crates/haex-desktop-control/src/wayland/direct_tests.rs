@@ -12,7 +12,7 @@ use super::super::keys::tests::KEYBOARD;
 use super::*;
 
 #[derive(Debug, PartialEq)]
-enum Got {
+pub(in crate::wayland) enum Got {
     Moved(f32, f32),
     Button(u32, bool),
     Scrolled(i32, i32),
@@ -20,8 +20,31 @@ enum Got {
     Text(String),
 }
 
-/// A system with two screens, the right one smaller. It ends when it has got as many inputs as it should.
-fn serve(socket: UnixStream, with_text: bool, until: usize, got: &Sender<Got>) {
+/// How the other side behaves.
+#[derive(Clone, Copy)]
+pub(in crate::wayland) struct System {
+    pub(in crate::wayland) text: bool,
+    /// It has a pointer device for each screen.
+    pub(in crate::wayland) mouse_per_screen: bool,
+    /// It pauses its keyboard for a moment after this many inputs.
+    pub(in crate::wayland) pause_after: usize,
+    /// It ends after this many inputs.
+    pub(in crate::wayland) until: usize,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        Self {
+            text: true,
+            mouse_per_screen: false,
+            pause_after: usize::MAX,
+            until: usize::MAX,
+        }
+    }
+}
+
+/// A system with two screens, the right one smaller.
+fn serve(socket: UnixStream, system: System, got: &Sender<Got>) {
     let context = eis::Context::new(socket).unwrap();
     let mut greeter = EisHandshaker::new(&context, 1);
     context.flush().unwrap();
@@ -30,7 +53,8 @@ fn serve(socket: UnixStream, with_text: bool, until: usize, got: &Sender<Got>) {
     keymap.write_all(KEYBOARD.as_bytes()).unwrap();
     keymap.write_all(&[0]).unwrap();
     let mut count = 0;
-    while count < until {
+    let mut keyboard_device = None;
+    while count < system.until {
         std::thread::sleep(Duration::from_millis(1));
         match context.read() {
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return,
@@ -41,7 +65,7 @@ fn serve(socket: UnixStream, with_text: bool, until: usize, got: &Sender<Got>) {
                 if let Some(greeting) = greeter.handle_request(request).unwrap() {
                     let new = EisRequestConverter::new(&context, greeting, 1);
                     let mut all = Can::PointerAbsolute | Can::Button | Can::Scroll | Can::Keyboard;
-                    if with_text {
+                    if system.text {
                         all |= Can::Text;
                     }
                     let _ = new.handle().add_seat(Some("default"), all);
@@ -55,24 +79,35 @@ fn serve(socket: UnixStream, with_text: bool, until: usize, got: &Sender<Got>) {
                     EisRequest::Bind(bind) => {
                         let kind = eis::device::DeviceType::Virtual;
                         let mouse = Can::PointerAbsolute | Can::Button | Can::Scroll;
-                        let mouse = bind.seat.add_device(Some("mouse"), kind, mouse, |mouse| {
-                            let device = mouse.device();
-                            device.region_mapping_id("left");
-                            device.region(0, 0, 1000, 500, 2.0);
-                            device.region_mapping_id("right");
-                            device.region(1000, 0, 400, 300, 1.0);
-                        });
-                        mouse.resumed();
+                        let left = |mouse: &reis::request::Device| {
+                            mouse.device().region_mapping_id("left");
+                            mouse.device().region(0, 0, 1000, 500, 2.0);
+                        };
+                        let right = |mouse: &reis::request::Device| {
+                            mouse.device().region_mapping_id("right");
+                            mouse.device().region(1000, 0, 400, 300, 1.0);
+                        };
+                        let seat = &bind.seat;
+                        if system.mouse_per_screen {
+                            seat.add_device(Some("left"), kind, mouse, left).resumed();
+                            seat.add_device(Some("right"), kind, mouse, right).resumed();
+                        } else {
+                            let both = |mouse: &reis::request::Device| {
+                                left(mouse);
+                                right(mouse);
+                            };
+                            seat.add_device(Some("mouse"), kind, mouse, both).resumed();
+                        }
                         let keyboard = Can::Keyboard.into();
                         let add = |keyboard: &reis::request::Device| {
                             let keys = keyboard.interface::<eis::Keyboard>().unwrap();
                             let size = KEYBOARD.len() as u32 + 1;
                             keys.keymap(eis::keyboard::KeymapType::Xkb, size, keymap.as_fd());
                         };
-                        bind.seat
-                            .add_device(Some("keys"), kind, keyboard, add)
-                            .resumed();
-                        if with_text {
+                        let keys = seat.add_device(Some("keys"), kind, keyboard, add);
+                        keys.resumed();
+                        keyboard_device = Some(keys);
+                        if system.text {
                             let text = Can::Text.into();
                             bind.seat
                                 .add_device(Some("text"), kind, text, |_| {})
@@ -92,10 +127,20 @@ fn serve(socket: UnixStream, with_text: bool, until: usize, got: &Sender<Got>) {
                         Got::Key(key.key, key.state == eis::keyboard::KeyState::Press)
                     }
                     EisRequest::TextUtf8(text) => Got::Text(text.text),
+                    EisRequest::Frame(frame) => {
+                        let late = microseconds().checked_sub(frame.time);
+                        assert!(late.is_some_and(|late| late < 60_000_000), "{late:?}");
+                        continue;
+                    }
                     _ => continue,
                 };
                 count += 1;
                 got.send(input).unwrap();
+                if count == system.pause_after {
+                    let keys = keyboard_device.as_ref().unwrap();
+                    keys.paused();
+                    keys.resumed();
+                }
             }
         }
         context.flush().unwrap();
@@ -107,10 +152,10 @@ const ALL: Devices = Devices {
     keyboard: true,
 };
 
-async fn connect(with_text: bool, until: usize) -> (Direct, Receiver<Got>) {
+pub(in crate::wayland) async fn connect(system: System) -> (Direct, Receiver<Got>) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (send, got) = channel();
-    std::thread::spawn(move || serve(theirs, with_text, until, &send));
+    std::thread::spawn(move || serve(theirs, system, &send));
     let direct = Direct::open(ours.into(), ALL).await.unwrap();
     (direct, got)
 }
@@ -132,7 +177,7 @@ async fn send(direct: &mut Direct, input: Input) -> Result<(), Error> {
 
 #[tokio::test]
 async fn everything_arrives_in_its_order() {
-    let (mut direct, got) = connect(true, usize::MAX).await;
+    let (mut direct, got) = connect(System::default()).await;
     assert_eq!(direct.devices(), ALL);
     let (x, y) = (0.5, 0.5);
     let to = screen(Some("right"), None);
@@ -176,7 +221,7 @@ async fn everything_arrives_in_its_order() {
 
 #[tokio::test]
 async fn what_cannot_be_done_is_said_and_the_connection_goes_on() {
-    let (mut direct, got) = connect(true, usize::MAX).await;
+    let (mut direct, got) = connect(System::default()).await;
     let to = screen(Some("unknown"), None);
     let nowhere = Input::Move { to, x: 0.5, y: 0.5 };
     assert!(send(&mut direct, nowhere).await.is_err());
@@ -188,7 +233,11 @@ async fn what_cannot_be_done_is_said_and_the_connection_goes_on() {
 
 #[tokio::test]
 async fn a_system_that_takes_no_text_offers_no_keyboard() {
-    let (mut direct, _got) = connect(false, usize::MAX).await;
+    let system = System {
+        text: false,
+        ..System::default()
+    };
+    let (mut direct, _got) = connect(system).await;
     let devices = direct.devices();
     assert!(devices.pointer && !devices.keyboard, "{devices:?}");
     let text = send(&mut direct, Input::Text("no".into())).await;
@@ -197,7 +246,11 @@ async fn a_system_that_takes_no_text_offers_no_keyboard() {
 
 #[tokio::test]
 async fn the_end_of_the_connection_is_noticed() {
-    let (mut direct, _got) = connect(true, 1).await;
+    let system = System {
+        until: 1,
+        ..System::default()
+    };
+    let (mut direct, _got) = connect(system).await;
     let mut ended = false;
     for _ in 0..2 {
         let input = direct.input(Input::Text("last".into()));
@@ -205,4 +258,54 @@ async fn the_end_of_the_connection_is_noticed() {
         ended |= result.expect("no hanging").is_err();
     }
     assert!(ended);
+}
+
+#[tokio::test]
+async fn each_screen_can_have_a_device_of_its_own() {
+    let system = System {
+        mouse_per_screen: true,
+        ..System::default()
+    };
+    let (mut direct, got) = connect(system).await;
+    for (name, position) in [
+        (Some("left"), None),
+        (Some("right"), None),
+        (None, Some((0, 0))),
+    ] {
+        let to = screen(name, position);
+        let input = Input::Move { to, x: 0.5, y: 0.5 };
+        send(&mut direct, input).await.unwrap();
+    }
+    // The only screen the user shared, but the system tells of two: which one it is remains open.
+    let to = Place {
+        only: true,
+        ..screen(None, None)
+    };
+    let guess = Input::Move { to, x: 0.5, y: 0.5 };
+    assert!(send(&mut direct, guess).await.is_err());
+    let left = || Got::Moved(500.0, 250.0);
+    let expected = [left(), Got::Moved(1200.0, 150.0), left()];
+    assert_eq!(got.try_iter().collect::<Vec<_>>(), expected);
+}
+
+#[tokio::test]
+async fn what_the_system_let_go_of_is_said_once_and_not_released_again() {
+    let system = System {
+        pause_after: 1,
+        ..System::default()
+    };
+    let (mut direct, got) = connect(system).await;
+    let control = |press| Input::Key(Key::Control, press);
+    send(&mut direct, control(Press::Down)).await.unwrap();
+    // By the answer to this one, the pause has arrived.
+    send(&mut direct, Input::Text("x".into())).await.unwrap();
+    assert!(send(&mut direct, control(Press::Up)).await.is_err());
+    assert_eq!(send(&mut direct, control(Press::Up)).await, Ok(()));
+    assert_eq!(send(&mut direct, control(Press::Down)).await, Ok(()));
+    let expected = [
+        Got::Key(29, true),
+        Got::Text("x".into()),
+        Got::Key(29, true),
+    ];
+    assert_eq!(got.try_iter().collect::<Vec<_>>(), expected);
 }

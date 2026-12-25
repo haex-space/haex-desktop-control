@@ -3,18 +3,18 @@
 //! The portal's single calls are not used. COSMIC works on them at the same time, so that keys overtake each other; it only
 //! taps every key, so that no shortcut can be held; and every character leaves open files waiting in the portal.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use reis::PendingRequestResult;
 use reis::ei;
-use reis::event::{Device, DeviceCapability, EiEvent, EiEventConverter};
+use reis::event::{Device, DeviceCapability, EiEvent, EiEventConverter, Region};
 use reis::tokio::{EiEventStream, ei_handshake};
+use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::oneshot;
 
 use super::keys::KeyTable;
@@ -44,9 +44,34 @@ pub(super) enum Input {
     Text(String),
 }
 
+impl Input {
+    pub(super) fn releases(&self) -> bool {
+        matches!(self, Self::Button(_, Press::Up) | Self::Key(_, Press::Up))
+    }
+}
+
 struct Known {
     device: Device,
     ready: bool,
+    /// Only a keyboard has them.
+    keys: Option<KeyTable>,
+    /// The layout in use, of those in the table.
+    layout: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Key(Key),
+    Button(Button),
+}
+
+/// Something that is down. Its release names the same code on the same device, also when the layout or the devices have
+/// changed meanwhile.
+struct Down {
+    what: What,
+    /// Gone when the system has let go of it.
+    device: Option<Device>,
+    code: u32,
 }
 
 pub(super) struct Direct {
@@ -55,11 +80,7 @@ pub(super) struct Direct {
     devices: Vec<Known>,
     /// How often a device was started.
     started: u32,
-    keys: Option<KeyTable>,
-    /// The keyboard layout in use, of those in the table.
-    layout: u32,
-    /// What is down. The release must name the same key, also when the layout has changed meanwhile.
-    down: HashMap<Key, u32>,
+    down: Vec<Down>,
 }
 
 impl Direct {
@@ -77,9 +98,7 @@ impl Direct {
             events,
             devices: Vec::new(),
             started: 0,
-            keys: None,
-            layout: 0,
-            down: HashMap::new(),
+            down: Vec::new(),
         };
         let ready = async {
             loop {
@@ -103,8 +122,9 @@ impl Direct {
             pointer: self.offers::<ei::PointerAbsolute>()
                 && self.offers::<ei::Button>()
                 && self.offers::<ei::Scroll>(),
-            keyboard: self.keys.is_some()
-                && self.offers::<ei::Keyboard>()
+            keyboard: self
+                .find::<ei::Keyboard>()
+                .is_ok_and(|(known, _)| known.keys.is_some())
                 && self.offers::<ei::Text>(),
         }
     }
@@ -113,15 +133,16 @@ impl Direct {
         self.find::<T>().is_ok()
     }
 
-    /// The newest device that can do it: when the screens change, the system replaces its devices.
-    fn find<T: ei::Interface>(&self) -> Result<(&Device, T), Error> {
+    /// The devices that can do it, the newest first: when the screens change, the system replaces its devices.
+    fn ready<T: ei::Interface>(&self) -> impl Iterator<Item = (&Known, T)> {
         let ready = self.devices.iter().rev().filter(|known| known.ready);
-        ready
-            .filter_map(|known| Some((&known.device, known.device.interface::<T>()?)))
-            .next()
-            .ok_or_else(|| Error::Unsupported {
-                reason: "this desktop does not offer this way of input".into(),
-            })
+        ready.filter_map(|known| Some((known, known.device.interface::<T>()?)))
+    }
+
+    fn find<T: ei::Interface>(&self) -> Result<(&Known, T), Error> {
+        self.ready::<T>().next().ok_or_else(|| Error::Unsupported {
+            reason: "this desktop does not offer this way of input".into(),
+        })
     }
 
     /// Waits for what the system says next. An error means that the connection has ended.
@@ -150,6 +171,7 @@ impl Direct {
                 }
                 EiEvent::DeviceAdded(added) => self.add(added.device),
                 EiEvent::DeviceRemoved(removed) => {
+                    self.lost(&removed.device);
                     self.devices.retain(|known| known.device != removed.device);
                 }
                 EiEvent::DeviceResumed(resumed) => {
@@ -162,8 +184,15 @@ impl Direct {
                     self.set_ready(&resumed.device, true);
                     self.flush()?;
                 }
-                EiEvent::DevicePaused(paused) => self.set_ready(&paused.device, false),
-                EiEvent::KeyboardModifiers(now) => self.layout = now.group,
+                EiEvent::DevicePaused(paused) => {
+                    self.lost(&paused.device);
+                    self.set_ready(&paused.device, false);
+                }
+                EiEvent::KeyboardModifiers(now) => {
+                    if let Some(known) = self.known(&now.device) {
+                        known.layout = now.group;
+                    }
+                }
                 _ => {}
             }
         }
@@ -171,29 +200,34 @@ impl Direct {
     }
 
     fn add(&mut self, device: Device) {
-        if let Some(keymap) = device.keymap() {
-            let table = File::from(match keymap.fd.try_clone() {
-                Ok(file) => file,
-                Err(error) => return tracing::warn!(%error, "the keyboard cannot be read"),
-            });
-            let mut text = vec![0; keymap.size as usize];
-            let read = table.read_exact_at(&mut text, 0).map_err(Error::system);
-            match read.and_then(|()| KeyTable::parse(&text)) {
-                Ok(keys) => self.keys = Some(keys),
-                Err(error) => tracing::warn!(%error, "the keyboard cannot be read"),
-            }
-        }
+        let keys = read_keys(&device).unwrap_or_else(|error| {
+            tracing::warn!(%error, "the keyboard cannot be read");
+            None
+        });
         self.devices.push(Known {
             device,
             ready: false,
+            keys,
+            layout: 0,
         });
     }
 
+    fn known(&mut self, device: &Device) -> Option<&mut Known> {
+        self.devices
+            .iter_mut()
+            .find(|known| known.device == *device)
+    }
+
     fn set_ready(&mut self, device: &Device, ready: bool) {
-        for known in &mut self.devices {
-            if known.device == *device {
-                known.ready = ready;
-            }
+        if let Some(known) = self.known(device) {
+            known.ready = ready;
+        }
+    }
+
+    /// The system lets go of everything that is down on this device.
+    fn lost(&mut self, device: &Device) {
+        for down in &mut self.down {
+            down.device.take_if(|on| on == device);
         }
     }
 
@@ -204,13 +238,12 @@ impl Direct {
     /// Returns when the system has taken the input. The outer error means that the connection has ended.
     pub(super) async fn input(&mut self, input: Input) -> Result<Result<(), Error>, Error> {
         let device = match self.write(input) {
-            Ok(device) => device,
+            Ok(Some(device)) => device,
+            Ok(None) => return Ok(Ok(())),
             Err(error) => return Ok(Err(error)),
         };
         let connection = self.converter.connection();
-        let time = SystemTime::now().duration_since(UNIX_EPOCH);
-        let time = time.unwrap_or_default().as_micros() as u64;
-        device.device().frame(connection.serial(), time);
+        device.device().frame(connection.serial(), microseconds());
 
         let taken = connection.connection().sync(1);
         let (tell, mut told) = oneshot::channel();
@@ -226,21 +259,11 @@ impl Direct {
         }
     }
 
-    fn write(&mut self, input: Input) -> Result<Device, Error> {
+    /// The device that got it. None when there was nothing to do.
+    fn write(&mut self, input: Input) -> Result<Option<Device>, Error> {
         match input {
             Input::Move { to, x, y } => {
-                let (device, pointer) = self.find::<ei::PointerAbsolute>()?;
-                let regions = device.regions();
-                let named = regions
-                    .iter()
-                    .find(|region| to.name.is_some() && region.mapping_id == to.name);
-                let placed = regions.iter().find(|region| {
-                    to.position == Some((region.x.cast_signed(), region.y.cast_signed()))
-                });
-                let only = regions.first().filter(|_| regions.len() == 1 && to.only);
-                let region = named.or(placed).or(only).ok_or_else(|| {
-                    Error::system("the system does not say where the screen is for the pointer")
-                })?;
+                let (known, pointer, region) = self.place(&to)?;
                 let at = |part: f64, start: u32, size: u32| {
                     (f64::from(start) + part.clamp(0.0, 1.0) * f64::from(size)) as f32
                 };
@@ -248,61 +271,132 @@ impl Direct {
                     at(x, region.x, region.width),
                     at(y, region.y, region.height),
                 );
-                Ok(device.clone())
+                Ok(Some(known.device.clone()))
             }
             Input::Button(button, press) => {
-                let (device, buttons) = self.find::<ei::Button>()?;
                 // BTN_LEFT, BTN_RIGHT and BTN_MIDDLE of the kernel.
                 let code = match button {
                     Button::Left => 0x110,
                     Button::Right => 0x111,
                     Button::Middle => 0x112,
                 };
-                let state = match press {
-                    Press::Down => ei::button::ButtonState::Press,
-                    Press::Up => ei::button::ButtonState::Released,
-                };
-                buttons.button(code, state);
-                Ok(device.clone())
+                match press {
+                    Press::Down => {
+                        let (known, buttons) = self.find::<ei::Button>()?;
+                        let device = known.device.clone();
+                        buttons.button(code, ei::button::ButtonState::Press);
+                        self.hold(What::Button(button), &device, code);
+                        Ok(Some(device))
+                    }
+                    Press::Up => {
+                        let Some((device, code)) = self.let_go(What::Button(button))? else {
+                            return Ok(None);
+                        };
+                        interface::<ei::Button>(&device)?
+                            .button(code, ei::button::ButtonState::Released);
+                        Ok(Some(device))
+                    }
+                }
             }
             Input::Scroll { right, down } => {
-                let (device, wheel) = self.find::<ei::Scroll>()?;
+                let (known, wheel) = self.find::<ei::Scroll>()?;
                 wheel.scroll_discrete(right.saturating_mul(NOTCH), down.saturating_mul(NOTCH));
-                Ok(device.clone())
+                Ok(Some(known.device.clone()))
             }
-            Input::Key(key, press) => {
-                let known = self.down.get(&key).copied();
-                let code = match (known, &self.keys) {
-                    (Some(code), _) => code,
-                    (None, Some(keys)) => keys.find(key, self.layout)?,
-                    (None, None) => {
-                        return Err(Error::Unsupported {
-                            reason: "this desktop does not tell its keyboard".into(),
-                        });
-                    }
+            Input::Key(key, Press::Down) => {
+                let (known, keyboard) = self.find::<ei::Keyboard>()?;
+                let keys = known.keys.as_ref().ok_or_else(|| Error::Unsupported {
+                    reason: "this desktop does not tell its keyboard".into(),
+                })?;
+                let shortcut = [Key::Control, Key::Alt, Key::Super];
+                let shortcut = shortcut.map(What::Key);
+                let shortcut = self.down.iter().any(|down| shortcut.contains(&down.what));
+                let code = keys.find(key, known.layout, shortcut)?;
+                let device = known.device.clone();
+                keyboard.key(code, ei::keyboard::KeyState::Press);
+                self.hold(What::Key(key), &device, code);
+                Ok(Some(device))
+            }
+            Input::Key(key, Press::Up) => {
+                let Some((device, code)) = self.let_go(What::Key(key))? else {
+                    return Ok(None);
                 };
-                let (device, keyboard) = self.find::<ei::Keyboard>()?;
-                let device = device.clone();
-                let state = match press {
-                    Press::Down => ei::keyboard::KeyState::Press,
-                    Press::Up => ei::keyboard::KeyState::Released,
-                };
-                keyboard.key(code, state);
-                match press {
-                    Press::Down => drop(self.down.insert(key, code)),
-                    Press::Up => drop(self.down.remove(&key)),
-                }
-                Ok(device)
+                interface::<ei::Keyboard>(&device)?.key(code, ei::keyboard::KeyState::Released);
+                Ok(Some(device))
             }
             Input::Text(text) => {
-                let (device, writer) = self.find::<ei::Text>()?;
+                let (known, writer) = self.find::<ei::Text>()?;
                 writer.utf8(&text);
-                Ok(device.clone())
+                Ok(Some(known.device.clone()))
             }
         }
     }
+
+    /// The part of a device that stands for the screen, by its name if the system gives one. There can be one device for
+    /// all screens or one for each.
+    fn place(&self, to: &Place) -> Result<(&Known, ei::PointerAbsolute, &Region), Error> {
+        self.find::<ei::PointerAbsolute>()?;
+        let all: Vec<_> = self
+            .ready::<ei::PointerAbsolute>()
+            .flat_map(|(known, pointer)| {
+                let regions = known.device.regions().iter();
+                regions.map(move |region| (known, pointer.clone(), region))
+            })
+            .collect();
+        let named = |region: &Region| to.name.is_some() && region.mapping_id == to.name;
+        let placed =
+            |region: &Region| to.position == Some((region.x.cast_signed(), region.y.cast_signed()));
+        let first = |fits: &dyn Fn(&Region) -> bool| all.iter().find(|(_, _, one)| fits(one));
+        let only = all.first().filter(|_| all.len() == 1 && to.only);
+        let found = first(&named).or_else(|| first(&placed)).or(only);
+        found.cloned().ok_or_else(|| {
+            Error::system("the system does not say where the screen is for the pointer")
+        })
+    }
+
+    fn hold(&mut self, what: What, device: &Device, code: u32) {
+        let device = Some(device.clone());
+        self.down.push(Down { what, device, code });
+    }
+
+    /// The device and the code with which it was pressed, or none if it is not down.
+    ///
+    /// The system lets go of everything itself when it takes a device away or pauses it. That is an error, once: what
+    /// comes next in the series counted on it.
+    fn let_go(&mut self, what: What) -> Result<Option<(Device, u32)>, Error> {
+        let Some(index) = self.down.iter().position(|down| down.what == what) else {
+            return Ok(None);
+        };
+        let down = self.down.swap_remove(index);
+        let device = down
+            .device
+            .ok_or_else(|| Error::system("the system let go of it already"))?;
+        Ok(Some((device, down.code)))
+    }
+}
+
+fn interface<T: ei::Interface>(device: &Device) -> Result<T, Error> {
+    device.interface::<T>().ok_or_else(|| Error::Unsupported {
+        reason: "this desktop does not offer this way of input".into(),
+    })
+}
+
+fn read_keys(device: &Device) -> Result<Option<KeyTable>, Error> {
+    let Some(keymap) = device.keymap() else {
+        return Ok(None);
+    };
+    let table = File::from(keymap.fd.try_clone().map_err(Error::system)?);
+    let mut text = vec![0; keymap.size as usize];
+    table.read_exact_at(&mut text, 0).map_err(Error::system)?;
+    KeyTable::parse(&text).map(Some)
+}
+
+/// By the clock that the protocol asks for.
+fn microseconds() -> u64 {
+    let now = clock_gettime(ClockId::Monotonic);
+    now.tv_sec.cast_unsigned() * 1_000_000 + now.tv_nsec.cast_unsigned() / 1000
 }
 
 #[cfg(test)]
 #[path = "direct_tests.rs"]
-mod tests;
+pub(super) mod tests;

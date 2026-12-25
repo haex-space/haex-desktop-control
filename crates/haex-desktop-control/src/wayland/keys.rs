@@ -12,7 +12,11 @@ use crate::types::Key;
 const OFFSET: u32 = 8;
 
 /// The keys that write something without another key, in every layout the user has.
-pub(super) struct KeyTable(HashMap<(u32, u32), u32>);
+pub(super) struct KeyTable {
+    /// By layout and symbol.
+    keys: HashMap<(u32, u32), u32>,
+    layouts: u32,
+}
 
 impl KeyTable {
     /// Reads a keyboard as the system describes it, with a zero at the end.
@@ -25,18 +29,26 @@ impl KeyTable {
         let keymap = keymap.ok_or_else(|| Error::system("the keyboard's table is not valid"))?;
         let mut keys = HashMap::new();
         for code in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
-            for layout in 0..keymap.num_layouts_for_key(code.into()) {
+            if keymap.num_layouts_for_key(code.into()) == 0 {
+                continue;
+            }
+            // A key with fewer layouts than the keyboard answers for the others with the one that counts there.
+            for layout in 0..keymap.num_layouts() {
                 if let [symbol] = keymap.key_get_syms_by_level(code.into(), layout, 0) {
                     let code = code.saturating_sub(OFFSET);
                     keys.entry((layout, symbol.raw())).or_insert(code);
                 }
             }
         }
-        Ok(Self(keys))
+        Ok(Self {
+            keys,
+            layouts: keymap.num_layouts(),
+        })
     }
 
-    /// The key in this layout. Keys that are the same in all layouts are often only in the first.
-    pub(super) fn find(&self, what: Key, layout: u32) -> Result<u32, Error> {
+    /// The key in this layout. For a shortcut also in another one, the first that has it: a keyboard with Cyrillic letters
+    /// has no S, but programs take the key that carries it in the user's other layout.
+    pub(super) fn find(&self, what: Key, layout: u32, shortcut: bool) -> Result<u32, Error> {
         // In a shortcut, S is the key with the S on it.
         let what = match what {
             Key::Character(character) => {
@@ -51,8 +63,9 @@ impl KeyTable {
             what => what,
         };
         let symbol = symbol(what)?;
-        let find = |layout| self.0.get(&(layout, symbol)).copied();
-        find(layout).or_else(|| find(0)).ok_or_else(|| Error::InvalidStep {
+        let find = |layout| self.keys.get(&(layout, symbol)).copied();
+        let other = || (0..self.layouts).filter(|_| shortcut).find_map(find);
+        find(layout).or_else(other).ok_or_else(|| Error::InvalidStep {
             what: format!(
                 "the user's keyboard has no key of its own for {what:?}: type it as text, or name the keys that write it"
             ),
@@ -102,11 +115,11 @@ fn symbol(what: Key) -> Result<u32, Error> {
 pub(super) mod tests {
     use super::*;
 
-    /// A keyboard with two layouts. In the second, y and z are swapped.
+    /// A keyboard with two layouts. In the second, y and z are swapped and я is where q was.
     pub(in crate::wayland) const KEYBOARD: &str = r#"
 xkb_keymap {
   xkb_keycodes { minimum = 8; maximum = 255;
-    <ESC> = 9; <AE01> = 10; <AD06> = 29; <LCTL> = 37; <AC02> = 39; <AB01> = 52; };
+    <ESC> = 9; <AE01> = 10; <AD01> = 24; <AD06> = 29; <LCTL> = 37; <AC02> = 39; <AB01> = 52; };
   xkb_types {
     type "ONE_LEVEL" { modifiers = none; level_name[1] = "Any"; };
     type "TWO_LEVEL" { modifiers = Shift; map[Shift] = 2; level_name[1] = "Base"; level_name[2] = "Shift"; };
@@ -118,6 +131,7 @@ xkb_keymap {
     key <LCTL> { [ Control_L ] };
     key <AE01> { [ 1, exclam ] };
     key <AC02> { [ s, S ] };
+    key <AD01> { symbols[1] = [ q, Q ], symbols[2] = [ Cyrillic_ya, Cyrillic_YA ] };
     key <AD06> { symbols[1] = [ y, Y ], symbols[2] = [ z, Z ] };
     key <AB01> { symbols[1] = [ z, Z ], symbols[2] = [ y, Y ] };
   };
@@ -134,8 +148,17 @@ xkb_keymap {
             (Key::Escape, 1, 1),
             (Key::Control, 0, 29),
         ] {
-            assert_eq!(keys.find(key, layout), Ok(expected), "{key:?} {layout}");
+            let found = keys.find(key, layout, false);
+            assert_eq!(found, Ok(expected), "{key:?} {layout}");
         }
+    }
+
+    #[test]
+    fn only_a_shortcut_takes_a_key_from_another_layout() {
+        let keys = KeyTable::parse(KEYBOARD.as_bytes()).unwrap();
+        let q = Key::Character('q');
+        assert!(keys.find(q, 1, false).is_err(), "it would write я");
+        assert_eq!(keys.find(q, 1, true), Ok(16));
     }
 
     #[test]
@@ -147,7 +170,7 @@ xkb_keymap {
             Key::Character('\u{0}'),
             Key::Function(12),
         ] {
-            let found = keys.find(key, 0);
+            let found = keys.find(key, 0, true);
             assert!(
                 matches!(found, Err(Error::InvalidStep { .. })),
                 "{key:?}: {found:?}"

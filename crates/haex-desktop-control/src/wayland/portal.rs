@@ -4,7 +4,7 @@
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
@@ -18,7 +18,7 @@ use super::direct::{Direct, Input};
 use super::watch::Watch;
 use super::{Devices, Place, Shared};
 use crate::error::Error;
-use crate::types::AccessOptions;
+use crate::types::{AccessOptions, Position};
 
 /// How long the portal may take to close a session. The system closes it anyway when the connection goes.
 const CLOSING: Duration = Duration::from_secs(1);
@@ -31,9 +31,16 @@ pub(super) struct Allowed {
     pub(super) restore_token: Option<String>,
 }
 
+struct Order {
+    input: Input,
+    /// Where a movement goes, in the pixels of its screen.
+    to: Option<Position>,
+    taken: oneshot::Sender<Result<(), Error>>,
+}
+
 /// Dropping it closes the portal's session, even while a call hangs.
 pub(super) struct Portal {
-    inputs: mpsc::UnboundedSender<(Input, oneshot::Sender<Result<(), Error>>)>,
+    inputs: mpsc::UnboundedSender<Order>,
     _alive: oneshot::Sender<()>,
 }
 
@@ -58,13 +65,16 @@ impl Portal {
             };
             if answer.send(Ok(allowed)).is_ok() {
                 let Desk {
-                    direct, session, ..
+                    direct,
+                    session,
+                    locks,
+                    ..
                 } = &mut desk;
                 tokio::select! {
-                    ended = serve(direct, received) => if ended.is_err() {
+                    ended = serve(direct, received, &watch) => if ended.is_err() {
                         watch.sharing_ended();
                     },
-                    () = watch_sharing(session, &watch) => {}
+                    () = watch_sharing(session, locks, &watch) => {}
                     _ = gone => {}
                 }
             }
@@ -82,11 +92,21 @@ impl Portal {
         ))
     }
 
-    /// Returns when the system has taken the input.
+    /// Returns when the system has taken the input. Given up before its turn, only a release still goes out.
     pub(super) async fn send(&self, input: Input) -> Result<(), Error> {
+        self.order(input, None).await
+    }
+
+    /// The same for a movement, which is noted as the agent's.
+    pub(super) async fn send_movement(&self, input: Input, to: Position) -> Result<(), Error> {
+        self.order(input, Some(to)).await
+    }
+
+    async fn order(&self, input: Input, to: Option<Position>) -> Result<(), Error> {
         let ended = || Error::system("the system ended the access");
         let (taken, answer) = oneshot::channel();
-        self.inputs.send((input, taken)).map_err(|_| ended())?;
+        let order = Order { input, to, taken };
+        self.inputs.send(order).map_err(|_| ended())?;
         answer.await.unwrap_or_else(|_| Err(ended()))
     }
 }
@@ -112,6 +132,7 @@ async fn offered() -> Result<Devices, Error> {
         .map_err(refusal)?;
     tells_the_pointer(&cast).await?;
     takes_direct_input(&desktop)?;
+    drop(lock_reports().await?);
     let devices = desktop.available_device_types().await.map_err(refusal)?;
     Ok(allowed_devices(devices))
 }
@@ -176,6 +197,7 @@ struct Desk {
     _desktop: RemoteDesktop,
     direct: Direct,
     session: Session<RemoteDesktop>,
+    locks: BoxStream<'static, bool>,
 }
 
 impl Desk {
@@ -190,6 +212,7 @@ impl Desk {
             .map_err(refusal)?;
         tells_the_pointer(&cast).await?;
         takes_direct_input(&desktop)?;
+        let locks = lock_reports().await?;
 
         let session = desktop
             .create_session(Default::default())
@@ -202,6 +225,8 @@ impl Desk {
         desktop
             .select_devices(&session, devices)
             .await
+            .map_err(refusal)?
+            .response()
             .map_err(refusal)?;
         let sources = SelectSourcesOptions::default()
             .set_cursor_mode(CursorMode::METADATA)
@@ -209,6 +234,8 @@ impl Desk {
             .set_multiple(true);
         cast.select_sources(&session, sources)
             .await
+            .map_err(refusal)?
+            .response()
             .map_err(refusal)?;
         let started = desktop.start(&session, None, Default::default());
         let started = started
@@ -261,6 +288,7 @@ impl Desk {
             _desktop: desktop,
             direct,
             session,
+            locks,
         };
         Ok((desk, allowed))
     }
@@ -269,27 +297,39 @@ impl Desk {
 /// One after the other: a release never overtakes the press before it. An error means that the system ended the way in.
 async fn serve(
     direct: &mut Direct,
-    mut inputs: mpsc::UnboundedReceiver<(Input, oneshot::Sender<Result<(), Error>>)>,
+    mut inputs: mpsc::UnboundedReceiver<Order>,
+    watch: &Watch,
 ) -> Result<(), Error> {
     loop {
         tokio::select! {
             heard = direct.next() => heard?,
             input = inputs.recv() => {
-                let Some((input, taken)) = input else {
+                let Some(Order { input, to, taken }) = input else {
                     return Ok(());
                 };
-                let _ = taken.send(direct.input(input).await?);
+                // Nobody waits for it any more, for example after a stop. What is down must still come up.
+                if taken.is_closed() && !input.releases() {
+                    continue;
+                }
+                if let Some(to) = to {
+                    watch.sent(Instant::now(), to);
+                }
+                let result = direct.input(input).await?;
+                if to.is_some() && result.is_err() {
+                    watch.withdrawn();
+                }
+                let _ = taken.send(result);
             }
         }
     }
 }
 
-/// Returns when the sharing has ended.
-async fn watch_sharing(session: &Session<RemoteDesktop>, watch: &Watch) {
-    let mut locks = lock_reports().await.unwrap_or_else(|error| {
-        tracing::warn!(%error, "a locked screen will not be noticed");
-        futures_util::stream::pending().boxed()
-    });
+/// Returns when the sharing has ended, or when a lock would go unnoticed from now on.
+async fn watch_sharing(
+    session: &Session<RemoteDesktop>,
+    locks: &mut BoxStream<'static, bool>,
+    watch: &Watch,
+) {
     let closed = async {
         match session.receive_closed().await {
             Ok(closed) => drop(std::pin::pin!(closed).next().await),
@@ -303,13 +343,25 @@ async fn watch_sharing(session: &Session<RemoteDesktop>, watch: &Watch) {
     loop {
         tokio::select! {
             () = &mut closed => return watch.sharing_ended(),
-            Some(locked) = locks.next() => watch.locked(locked),
+            locked = locks.next() => match locked {
+                Some(locked) => watch.locked(locked),
+                None => {
+                    tracing::warn!("the login service is gone, the access ends");
+                    return watch.sharing_ended();
+                }
+            },
         }
     }
 }
 
-/// Whether the screen is locked, now and whenever it changes, by the word of the login service.
-async fn lock_reports() -> Result<BoxStream<'static, bool>, zbus::Error> {
+/// Whether the screen is locked, now and whenever it changes. Without it an agent would go on at a locked screen.
+async fn lock_reports() -> Result<BoxStream<'static, bool>, Error> {
+    login_service().await.map_err(|error| Error::Unsupported {
+        reason: format!("this system does not tell when the screen is locked: {error}"),
+    })
+}
+
+async fn login_service() -> Result<BoxStream<'static, bool>, zbus::Error> {
     const LOGIN: &str = "org.freedesktop.login1";
     let connection = zbus::Connection::system().await?;
     // The session this program belongs to, or the one its user looks at.
@@ -333,4 +385,50 @@ async fn lock_reports() -> Result<BoxStream<'static, bool>, zbus::Error> {
     let hint = hint.filter_map(|change| async move { change.get().await.ok() });
     let changes = select(select(lock, unlock), hint);
     Ok(now.chain(changes).boxed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::direct::tests::{Got, System, connect};
+    use super::*;
+    use crate::backend::Press;
+    use crate::types::Key;
+
+    #[tokio::test]
+    async fn what_nobody_waits_for_is_not_sent_but_a_release_is() {
+        let (mut direct, got) = connect(System::default()).await;
+        let (inputs, received) = mpsc::unbounded_channel();
+        let order = |input| {
+            let (taken, answer) = oneshot::channel();
+            let sent = inputs.send(Order {
+                input,
+                to: None,
+                taken,
+            });
+            assert!(sent.is_ok());
+            answer
+        };
+        let pressed = order(Input::Key(Key::Control, Press::Down));
+        drop(order(Input::Text("given up".into())));
+        drop(order(Input::Key(Key::Control, Press::Up)));
+        // This press never went out, so there is nothing to release either.
+        drop(order(Input::Key(Key::Escape, Press::Down)));
+        let released = order(Input::Key(Key::Escape, Press::Up));
+        let last = order(Input::Text("last".into()));
+        drop(inputs);
+        let watch = Watch::default();
+        let served = serve(&mut direct, received, &watch);
+        let served = tokio::time::timeout(Duration::from_secs(5), served).await;
+        served.expect("an end").expect("a connection");
+        for answer in [pressed, released, last] {
+            assert_eq!(answer.await, Ok(Ok(())));
+        }
+        let got: Vec<Got> = got.try_iter().collect();
+        let expected = [
+            Got::Key(29, true),
+            Got::Key(29, false),
+            Got::Text("last".into()),
+        ];
+        assert_eq!(got, expected);
+    }
 }

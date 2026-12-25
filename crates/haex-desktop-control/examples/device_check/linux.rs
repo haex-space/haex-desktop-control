@@ -38,7 +38,7 @@ fn in_a_virtual_machine() -> bool {
 struct Seen {
     size: (u32, u32),
     focused: bool,
-    /// Stops the session when another window gets the focus.
+    /// Stops the session when another window gets the focus or this one closes.
     stopper: Option<Stopper>,
     pointer: (f64, f64),
     clicks: Vec<(MouseButton, f64, f64)>,
@@ -47,6 +47,14 @@ struct Seen {
     text: String,
     last_key: Option<Instant>,
     first_move: Option<Instant>,
+}
+
+impl Seen {
+    fn stop(&self) {
+        if let Some(stopper) = &self.stopper {
+            stopper.stop();
+        }
+    }
 }
 
 type Shared = Arc<Mutex<Seen>>;
@@ -138,11 +146,14 @@ impl ApplicationHandler<Order> for App {
                     let _ = begin.send(());
                 }
             }
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => {
+                seen.stop();
+                events.exit();
+            }
             WindowEvent::Focused(focused) => {
                 seen.focused = focused;
-                if let Some(stopper) = seen.stopper.as_ref().filter(|_| !focused) {
-                    stopper.stop();
+                if !focused {
+                    seen.stop();
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -166,6 +177,7 @@ impl ApplicationHandler<Order> for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.logical_key == WindowKey::Named(NamedKey::Escape) {
+                    seen.stop();
                     events.exit();
                 }
                 seen.last_key = Some(now);

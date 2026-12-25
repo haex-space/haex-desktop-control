@@ -4,7 +4,8 @@ Lets a program see the screen and operate pointer and keyboard, with a stop that
 approvals: those are the business of the program that uses it.
 
 **State**: the rules, a stand-in for tests, and Linux with Wayland, tried on COSMIC only. It needs a portal that opens the
-direct way for input (`ConnectToEIS`); without `ei_text` there is no keyboard. Elements cannot be listed yet. On every other
+direct way for input (`ConnectToEIS`) and tells where the pointer is, and `login1`, which tells when the screen is locked.
+Without `ei_text` there is no keyboard. Elements cannot be listed yet. On every other
 system `system()` answers `Unsupported`.
 
 ## Use
@@ -37,6 +38,8 @@ when the test says so.
   more, and when the calling program hangs for 5 seconds.
 - **Typing cannot flood the desktop.** There is a pause after every piece of a text and every shortcut, and a series may have
   300 pieces at most; more is refused before anything is written.
+- **The user comes first.** When they move the pointer, the session pauses; when the screen is locked or the sharing ends, it
+  stops. A system that would not tell this gives no access.
 - **A question to the user holds the agent back.** While any program has a `DeviceHold`, no session gets anything through.
 - **A position belongs to a picture.** It must be the last one, and the place must still look as it did there.
 - **A click needs a pointer that arrived.** Otherwise nothing is pressed.

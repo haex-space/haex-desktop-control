@@ -65,6 +65,11 @@ impl Watch {
         self.state().own.sent(now, to);
     }
 
+    /// The movement that was sent last did not go out.
+    pub(super) fn withdrawn(&self) {
+        self.state().own.withdrawn();
+    }
+
     /// The system says where the pointer is.
     pub(super) fn pointer_at(&self, now: Instant, at: Position) {
         let reports = {

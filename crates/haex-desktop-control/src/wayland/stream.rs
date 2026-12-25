@@ -363,8 +363,12 @@ impl Reader {
     }
 }
 
+/// The pointer's new shape. `None` when it says nothing about it, and no pixels when the pointer is invisible.
 fn read_shape(pointer: &MetaCursor) -> Option<Vec<(i32, i32)>> {
     let bitmap = pointer.bitmap()?;
+    if bitmap.offset() == 0 {
+        return Some(Vec::new());
+    }
     let alpha = match bitmap.format() {
         VideoFormat::BGRA | VideoFormat::RGBA => 3,
         VideoFormat::ARGB | VideoFormat::ABGR => 0,

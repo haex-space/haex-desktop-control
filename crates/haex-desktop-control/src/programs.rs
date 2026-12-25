@@ -16,8 +16,15 @@ struct Program {
     directory: Option<String>,
 }
 
-pub(crate) fn open(name: &str) -> Result<(), Error> {
-    let program = find(&installed(&folders()), name)?;
+/// Looking for it may take long, so it does not hold up the caller. Given up before it is found, nothing is opened.
+pub(crate) async fn open(name: &str) -> Result<(), Error> {
+    let wanted = name.to_owned();
+    let search = move || find(&installed(&folders(), &desktops()), &wanted);
+    let program = tokio::task::spawn_blocking(search);
+    start(&program.await.map_err(Error::system)??)
+}
+
+fn start(program: &Program) -> Result<(), Error> {
     let (command, arguments) = program
         .command
         .split_first()
@@ -53,7 +60,14 @@ fn folders() -> Vec<PathBuf> {
         .collect()
 }
 
-fn installed(folders: &[PathBuf]) -> Vec<Program> {
+/// What the desktop calls itself, the most exact name first.
+fn desktops() -> Vec<String> {
+    let names = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let names = names.split(':').filter(|name| !name.is_empty());
+    names.map(Into::into).collect()
+}
+
+fn installed(folders: &[PathBuf], desktops: &[String]) -> Vec<Program> {
     let mut seen = HashSet::new();
     let mut programs = Vec::new();
     for folder in folders {
@@ -63,9 +77,9 @@ fn installed(folders: &[PathBuf]) -> Vec<Program> {
         for (id, path) in files {
             // An entry hides those with the same id further back, even if it only says that the program is hidden.
             if seen.insert(id)
-                && let Ok(text) = fs::read_to_string(path)
+                && let Ok(text) = fs::read_to_string(&path)
             {
-                programs.extend(read(&text));
+                programs.extend(read(&text, &path, desktops));
             }
         }
     }
@@ -88,7 +102,7 @@ fn collect(folder: &Path, prefix: &str, depth: usize, files: &mut Vec<(String, P
 }
 
 /// Reads an entry. `None` for what a menu does not show either, and for programs that need a terminal.
-fn read(text: &str) -> Option<Program> {
+fn read(text: &str, path: &Path, desktops: &[String]) -> Option<Program> {
     let lines = text
         .lines()
         .skip_while(|line| line.trim() != "[Desktop Entry]")
@@ -97,22 +111,51 @@ fn read(text: &str) -> Option<Program> {
         .filter_map(|line| line.split_once('='))
         .map(|(key, value)| (key.trim(), value.trim()));
     let (mut names, mut command, mut directory) = (Vec::new(), None, None);
+    let (mut icon, mut only, mut never) = (None, None, None);
     for (key, value) in lines {
         match key {
             "Name" => names.insert(0, unescaped(value)),
             "Type" if value != "Application" => return None,
             "NoDisplay" | "Hidden" | "Terminal" if value == "true" => return None,
-            "Exec" => command = Some(words(&unescaped(value))?),
+            "Exec" => command = Some(unescaped(value)),
+            "Icon" if !value.is_empty() => icon = Some(unescaped(value)),
+            "OnlyShowIn" => only = Some(value),
+            "NotShowIn" => never = Some(value),
             "Path" if !value.is_empty() => directory = Some(unescaped(value)),
             _ if key.starts_with("Name[") => names.push(unescaped(value)),
             _ => {}
         }
     }
+    if !shown(desktops, only, never) {
+        return None;
+    }
+    let codes = Codes {
+        name: names.first()?,
+        icon: icon.as_deref(),
+        path: path.to_str()?,
+    };
+    let command = words(&command?, &codes)?;
     Some(Program {
+        command: Some(command).filter(|command| !command.is_empty())?,
         names,
-        command: command.filter(|command| !command.is_empty())?,
         directory,
     })
+}
+
+/// The first of the desktop's names that is in one of the lists decides.
+fn shown(desktops: &[String], only: Option<&str>, never: Option<&str>) -> bool {
+    let has = |list: Option<&str>, name: &str| {
+        list.is_some_and(|list| list.split(';').any(|one| one == name))
+    };
+    for name in desktops {
+        if has(only, name) {
+            return true;
+        }
+        if has(never, name) {
+            return false;
+        }
+    }
+    only.is_none()
 }
 
 fn unescaped(value: &str) -> String {
@@ -137,8 +180,15 @@ fn unescaped(value: &str) -> String {
     text
 }
 
-/// Splits a command as the Desktop Entry Specification has it. The places for files and the like stay empty.
-fn words(command: &str) -> Option<Vec<String>> {
+/// What stands in a command for something of the entry itself.
+struct Codes<'a> {
+    name: &'a str,
+    icon: Option<&'a str>,
+    path: &'a str,
+}
+
+/// Splits a command as the Desktop Entry Specification has it. The places for files stay empty.
+fn words(command: &str, codes: &Codes<'_>) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut quoted = false;
@@ -153,7 +203,15 @@ fn words(command: &str) -> Option<Vec<String>> {
             ' ' | '\t' if !quoted => words.extend(word.take()),
             '%' if !quoted => match characters.next()? {
                 '%' => word.get_or_insert_default().push('%'),
-                _ => continue,
+                'c' => word.get_or_insert_default().push_str(codes.name),
+                'k' => word.get_or_insert_default().push_str(codes.path),
+                'i' => {
+                    let icon = codes.icon.map(|icon| ["--icon".into(), icon.into()]);
+                    words.extend(icon.into_iter().flatten());
+                }
+                // Files and addresses, and what is no longer in use.
+                'f' | 'F' | 'u' | 'U' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm' => {}
+                _ => return None,
             },
             character => word.get_or_insert_default().push(character),
         }
@@ -170,7 +228,10 @@ fn find(programs: &[Program], name: &str) -> Result<Program, Error> {
         for program in programs {
             let named = program.names.iter().any(|name| fits(&name.to_lowercase()));
             // Some programs bring two entries that do the same.
-            if named && !found.iter().any(|other| other.command == program.command) {
+            let same = |other: &&Program| {
+                (&other.command, &other.directory) == (&program.command, &program.directory)
+            };
+            if named && !found.iter().any(same) {
                 found.push(program);
             }
         }

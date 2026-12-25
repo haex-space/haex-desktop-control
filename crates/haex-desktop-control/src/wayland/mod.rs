@@ -7,7 +7,7 @@ mod stream;
 mod watch;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -32,8 +32,10 @@ pub(crate) struct Wayland;
 #[async_trait]
 impl Backend for Wayland {
     async fn abilities(&self) -> Abilities {
-        let devices = portal::abilities().await.unwrap_or_default();
-        abilities(devices)
+        match portal::abilities().await {
+            Ok(devices) => abilities(devices),
+            Err(_) => Abilities::default(),
+        }
     }
 
     async fn access(&self, options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
@@ -79,15 +81,16 @@ struct Place {
     only: bool,
 }
 
+/// Only pointer and keyboard depend on what the user allowed: no access comes without a screen and the pointer's place.
 fn abilities(devices: Devices) -> Abilities {
     Abilities {
-        picture: devices.pointer || devices.keyboard,
+        picture: true,
         elements: false,
         element_positions: false,
         pointer: devices.pointer,
         keyboard: devices.keyboard,
-        open_program: devices.pointer || devices.keyboard,
-        notices_user: devices.pointer,
+        open_program: true,
+        notices_user: true,
     }
 }
 
@@ -155,8 +158,7 @@ impl Screen for Access {
             x: to.x / f64::from(width),
             y: to.y / f64::from(height),
         };
-        self.watch.sent(Instant::now(), to);
-        self.portal.send(input).await
+        self.portal.send_movement(input, to).await
     }
 
     async fn pointer(&mut self) -> Result<Option<Position>, Error> {
@@ -188,7 +190,7 @@ impl Screen for Access {
     }
 
     async fn open_program(&mut self, name: &str) -> Result<(), Error> {
-        programs::open(name)
+        programs::open(name).await
     }
 }
 

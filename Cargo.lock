@@ -507,6 +507,7 @@ dependencies = [
  "haex-desktop-control",
  "pipewire",
  "reis",
+ "rustix 1.1.7",
  "softbuffer",
  "tempfile",
  "thiserror 2.0.24",
