@@ -96,3 +96,11 @@ fn a_movement_that_did_not_go_out_does_not_count() {
     own.withdrawn();
     assert!(own.is_users(after(start, 200), at(500.0)));
 }
+
+#[test]
+fn a_place_where_it_never_arrived_is_an_excuse_only_for_a_moment() {
+    let (mut own, start) = (OwnMovement::default(), Instant::now());
+    assert!(!own.is_users(start, at(10.0)));
+    own.sent(after(start, 100), at(500.0));
+    assert!(own.is_users(after(start, 700), at(500.0)));
+}

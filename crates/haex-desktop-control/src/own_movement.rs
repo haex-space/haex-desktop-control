@@ -1,6 +1,6 @@
 //! Tells the movements of the user from those of the agent, by where the system says the pointer is.
 //!
-//! A reported position is the agent's if it was sent there a moment ago or is still there. Everything else is the user's.
+//! A reported position is the agent's if it was sent there a moment ago or is still where it arrived. Everything else is the user's.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -22,10 +22,8 @@ pub(crate) struct OwnMovement {
 impl OwnMovement {
     /// Before a movement is sent.
     pub(crate) fn sent(&mut self, now: Instant, to: Position) {
-        // The last one stays however old it is: that is where the pointer rests.
-        while self.sent.len() > 1 && now - self.sent[0].0 > ECHO {
-            self.sent.pop_front();
-        }
+        self.sent
+            .retain(|(sent, _)| now.saturating_duration_since(*sent) <= ECHO);
         self.sent.push_back((now, to));
     }
 
@@ -36,16 +34,10 @@ impl OwnMovement {
 
     /// The system reports the pointer. Whether it was the user who moved it.
     pub(crate) fn is_users(&mut self, now: Instant, at: Position) -> bool {
-        let newest = self.sent.len().wrapping_sub(1);
-        let own = self
-            .sent
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(index, (sent, to))| {
-                (*index == newest || now.saturating_duration_since(*sent) <= ECHO) && near(*to, at)
-            });
-        if let Some((_, (_, to))) = own {
+        let mut sent = self.sent.iter().rev();
+        let own =
+            sent.find(|(sent, to)| now.saturating_duration_since(*sent) <= ECHO && near(*to, at));
+        if let Some((_, to)) = own {
             // Where it was sent, not where it was reported: a slow hand must not drag this place along.
             self.rest = Some(*to);
             return false;
