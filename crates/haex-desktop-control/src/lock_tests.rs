@@ -159,3 +159,20 @@ fn another_program_can_hold_the_device_and_a_killed_one_lets_go() {
         "a killed program must not hold the device"
     );
 }
+
+/// Between its start and its own code, a new program has a copy of every open file.
+#[test]
+fn a_copy_of_the_file_does_not_keep_the_device() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let lock = DeviceLock::take(directory.path()).expect("the device is free");
+    let _copy = lock.locked.try_clone().expect("a copy");
+    drop(lock);
+    DeviceLock::take(directory.path()).expect("the device is free again");
+
+    let hold = DeviceHold::take_in(directory.path()).expect("it is held");
+    let _copy = hold.locked.try_clone().expect("a copy");
+    let check = HoldCheck::new(directory.path()).expect("it can be checked");
+    assert!(check.is_held());
+    drop(hold);
+    assert!(!check.is_held());
+}

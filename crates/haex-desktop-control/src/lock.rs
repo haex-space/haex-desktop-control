@@ -81,7 +81,7 @@ fn time_since(directory: &Path, state: &str) -> Option<Duration> {
 /// once, and the session waits for the last. No [`resume`](crate::Session::resume) is needed afterwards.
 #[derive(Debug)]
 pub struct DeviceHold {
-    _locked: File,
+    locked: File,
     taken: Instant,
 }
 
@@ -102,7 +102,7 @@ impl DeviceHold {
         // Waits at most for a session that looks whether somebody holds the device.
         file.lock_shared().map_err(Error::system)?;
         Ok(Self {
-            _locked: file,
+            locked: file,
             taken: Instant::now(),
         })
     }
@@ -110,6 +110,13 @@ impl DeviceHold {
     /// For how long. What the agent sent just before can still arrive.
     pub fn held_for(&self) -> Duration {
         self.taken.elapsed()
+    }
+}
+
+/// Closing the file is not enough: a program that is being started at this moment still has a copy of it.
+impl Drop for DeviceHold {
+    fn drop(&mut self) {
+        let _ = self.locked.unlock();
     }
 }
 
@@ -141,7 +148,7 @@ fn open(directory: &Path, name: &str) -> Result<File, Error> {
 /// Held as long as the session lives.
 pub(crate) struct DeviceLock {
     directory: PathBuf,
-    _locked: File,
+    locked: File,
 }
 
 impl DeviceLock {
@@ -160,7 +167,7 @@ impl DeviceLock {
         }
         let lock = Self {
             directory: directory.to_owned(),
-            _locked: file,
+            locked: file,
         };
         lock.say_running()?;
         Ok(lock)
@@ -188,6 +195,13 @@ impl DeviceLock {
 
     fn say(&self, state: &str) -> Result<(), Error> {
         fs::write(self.directory.join(STATE), state).map_err(Error::system)
+    }
+}
+
+/// As with [`DeviceHold`]: the next session must not find the device busy.
+impl Drop for DeviceLock {
+    fn drop(&mut self) {
+        let _ = self.locked.unlock();
     }
 }
 
