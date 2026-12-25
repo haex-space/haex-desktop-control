@@ -1,0 +1,32 @@
+[package]
+name = "haex-desktop-control"
+version = "0.1.0"
+description = "Lets a program see the screen and operate pointer and keyboard, with a stop that works"
+readme = "README.md"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# A screen in memory, for tests of this library and of programs that use it.
+stand-in = []
+
+[dependencies]
+async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+haex-desktop-control = { path = ".", features = ["stand-in"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[[example]]
+name = "minimal"
+required-features = ["stand-in"]
+
+[lints]
+workspace = true

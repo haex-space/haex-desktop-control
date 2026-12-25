@@ -1,0 +1,106 @@
+//! What a system has to bring. Everything that decides about safety is above it, in [`Session`](crate::Session).
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use crate::control::Control;
+use crate::error::Error;
+use crate::picture::Frame;
+use crate::types::{
+    Abilities, AccessOptions, Button, Element, ElementId, Event, Key, Position, ScreenId,
+    ScreenInfo, WindowId,
+};
+
+/// The way to the screen of one system.
+#[async_trait]
+pub trait Backend: Send + Sync {
+    /// What this device can do.
+    async fn abilities(&self) -> Abilities;
+
+    /// Asks the system for access. This may show the system's dialog and take as long as the user does.
+    async fn access(&self, options: AccessOptions) -> Result<Box<dyn Screen>, Error>;
+}
+
+/// Access to the screens of a device.
+///
+/// It knows no rules: a session keeps them. Every call may be given up while it waits, so that a stop never waits for the
+/// system; a call that was given up may have had its effect.
+#[async_trait]
+pub trait Screen: Send {
+    /// What works with this access.
+    fn abilities(&self) -> Abilities;
+
+    /// The screens, the main one first.
+    fn screens(&self) -> Vec<ScreenInfo>;
+
+    /// A token with which the next access need not ask the user, where the system gives one.
+    fn restore_token(&self) -> Option<String> {
+        None
+    }
+
+    /// From now on, what the system reports goes there and no longer to an earlier one.
+    fn report_to(&mut self, reports: Reports);
+
+    /// The whole screen as it looks now, without the pointer.
+    async fn frame(&mut self, screen: ScreenId) -> Result<Frame, Error>;
+
+    /// The elements of a window, or the windows and what is in the front one.
+    async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error>;
+
+    /// Sends a movement. It need not have arrived when this returns.
+    async fn move_pointer(&mut self, to: Position) -> Result<(), Error>;
+
+    /// Where the pointer is by the system's word, if it told.
+    async fn pointer(&mut self) -> Result<Option<Position>, Error>;
+
+    /// Presses or releases a button.
+    async fn button(&mut self, button: Button, press: Press) -> Result<(), Error>;
+
+    /// Turns the wheel by notches.
+    async fn scroll(&mut self, right: i32, down: i32) -> Result<(), Error>;
+
+    /// Presses or releases a key.
+    async fn key(&mut self, key: Key, press: Press) -> Result<(), Error>;
+
+    /// Presses an element by its own interface.
+    async fn press_element(&mut self, element: ElementId) -> Result<(), Error>;
+
+    /// Gives an element a text by its own interface.
+    async fn set_element_text(&mut self, element: ElementId, text: &str) -> Result<(), Error>;
+
+    /// Opens the one program with this name.
+    async fn open_program(&mut self, name: &str) -> Result<(), Error>;
+}
+
+/// Down or up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum Press {
+    Down,
+    Up,
+}
+
+/// Takes what the system reports, from any thread. It works at once, also in the middle of a step.
+#[derive(Clone)]
+pub struct Reports(pub(crate) Arc<Control>);
+
+impl Reports {
+    /// The user moved the pointer: the session pauses. The event comes once per pause, however often this is called.
+    pub fn user_moved(&self) {
+        self.0.user_moved();
+    }
+
+    /// The screen was locked: the session ends.
+    pub fn screen_locked(&self) {
+        self.0.tell(Event::ScreenLocked);
+        self.0.stop();
+    }
+
+    /// The sharing ended: the session ends and this access is worth nothing any more.
+    pub fn sharing_ended(&self) {
+        self.0.lose_screen();
+        self.0.tell(Event::SharingEnded);
+        self.0.stop();
+    }
+}
