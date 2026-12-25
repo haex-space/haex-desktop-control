@@ -33,9 +33,10 @@ when the test says so.
 
 - **One session per device**, also between programs. A crash frees the device. `device_state()` tells a program that does not
   own the session whether an agent is at work.
-- **A stop holds.** `stop` works from any thread and never waits. It is checked before every single input, and what
-  is held is released. A text goes in pieces of 50 characters, so at most one piece follows a stop. The same happens when the session is dropped, when nobody waits for a series any
-  more, and when the calling program hangs for 5 seconds.
+- **A stop holds.** `stop` works from any thread and never waits. It is checked before every single input, and what is held is
+  released. A text goes in pieces of 50 characters, so at most one piece follows a stop. The same happens when the session is
+  dropped, when nobody waits for a series any more, and when the calling program hangs for 5 seconds during a series. A program
+  that hangs without a series sends nothing, but keeps the device until it ends.
 - **Typing cannot flood the desktop.** There is a pause after every piece of a text and every shortcut, and a series may have
   300 pieces at most; more is refused before anything is written.
 - **The user comes first.** When they move the pointer, the session pauses; when the screen is locked or the sharing ends, it

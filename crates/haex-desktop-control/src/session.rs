@@ -57,7 +57,7 @@ pub struct NotStarted {
     /// Why.
     #[source]
     pub error: Error,
-    /// The access that was handed in, unless the system could not even start a thread.
+    /// The access that was handed in, unless its sharing has ended or the system could not even start a thread.
     pub screen: Option<Box<dyn Screen>>,
 }
 
@@ -273,6 +273,15 @@ fn work(
         }
     };
     screen.report_to(Reports(control.clone()));
+    if !control.has_screen() {
+        // It ended while no session was there to hear it.
+        control.free_device();
+        let _ = started.send(Err(NotStarted {
+            error: Error::system("the sharing of the screen has ended"),
+            screen: None,
+        }));
+        return;
+    }
     // Whatever happens below, even a panic, the session counts as ended and the device becomes free.
     let _end = End(control.clone());
     if started.send(Ok(control.clone())).is_err() {
@@ -293,6 +302,7 @@ impl Drop for End {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.0.stop();
+            self.0.leave_unreleased();
             self.0.free_device();
         }
     }
@@ -313,27 +323,31 @@ async fn serve(
         match command {
             // The session was dropped.
             None => return,
-            Some(Command::Look(options, answer)) => {
+            Some(Command::Look(options, mut answer)) => {
                 let turn = hands.begin_turn();
                 let result = tokio::select! {
                     biased;
                     halted = control.halted(turn) => Err(halted),
+                    // Nobody waits any more, and the next command must not wait for a system that hangs.
+                    () = answer.closed() => continue,
                     result = hands.look(options) => result,
                 };
                 if answer.send(result).is_err() {
                     hands.forget_picture();
                 }
             }
-            Some(Command::Elements(window, answer)) => {
+            Some(Command::Elements(window, mut answer)) => {
                 let turn = hands.begin_turn();
                 let result = tokio::select! {
                     biased;
                     halted = control.halted(turn) => Err(halted),
+                    () = answer.closed() => continue,
                     result = hands.elements(window) => result,
                 };
                 let _ = answer.send(result);
             }
             Some(Command::Run(steps, picture, mut caller)) => {
+                control.at_work();
                 let result = tokio::select! {
                     biased;
                     gone = caller.gone(patience) => Err(gone),

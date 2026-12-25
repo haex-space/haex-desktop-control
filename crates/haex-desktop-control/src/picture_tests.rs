@@ -174,3 +174,11 @@ fn a_painted_pointer_is_no_change() {
     assert!(!before.looks_the_same(at, &huge));
     assert!(before.looks_the_same(at, &with(empty, tip)));
 }
+
+#[test]
+fn a_size_no_picture_can_have_is_refused() {
+    for (width, height) in [(u32::MAX, u32::MAX), (1 << 31, 1 << 31), (0, 5), (2, 2)] {
+        let frame = Frame::new(width, height, Vec::new());
+        assert!(frame.is_err(), "{width} x {height}");
+    }
+}

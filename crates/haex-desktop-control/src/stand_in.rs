@@ -77,11 +77,18 @@ struct World {
     refuses: bool,
     hangs: bool,
     reports: Option<Reports>,
+    /// How many accesses were given out, and up to which one the sharing has ended.
+    accesses: u64,
+    ended: u64,
 }
 
 /// The device: hand it to a program as its [`Backend`], keep a clone to watch and to interfere.
 #[derive(Clone, Default)]
-pub struct StandIn(Arc<Mutex<World>>);
+pub struct StandIn {
+    world: Arc<Mutex<World>>,
+    /// Which access this is, if it is one.
+    access: u64,
+}
 
 impl StandIn {
     /// An empty screen.
@@ -90,12 +97,17 @@ impl StandIn {
     }
 
     fn world(&self) -> MutexGuard<'_, World> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.world.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Access without asking anyone.
     pub fn screen(&self) -> Box<dyn Screen> {
-        Box::new(self.clone())
+        let mut world = self.world();
+        world.accesses += 1;
+        Box::new(Self {
+            world: self.world.clone(),
+            access: world.accesses,
+        })
     }
 
     /// Opens a window.
@@ -199,8 +211,12 @@ impl StandIn {
         self.report(Reports::screen_locked);
     }
 
-    /// The user ends the sharing in the system's own sign.
+    /// The user ends the sharing in the system's own sign. It ends every access given out so far.
     pub fn end_sharing(&self) {
+        {
+            let mut world = self.world();
+            world.ended = world.accesses;
+        }
         self.report(Reports::sharing_ended);
     }
 
@@ -365,7 +381,14 @@ impl Screen for StandIn {
     }
 
     fn report_to(&mut self, reports: Reports) {
-        self.world().reports = Some(reports);
+        let ended = {
+            let mut world = self.world();
+            world.reports = Some(reports.clone());
+            self.access <= world.ended
+        };
+        if ended {
+            reports.sharing_ended();
+        }
     }
 
     async fn frame(&mut self, screen: ScreenId) -> Result<Frame, Error> {

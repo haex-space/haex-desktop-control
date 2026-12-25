@@ -21,14 +21,15 @@ const HOLD: &str = "haex-desktop-control.hold";
 pub enum DeviceState {
     /// No session.
     Free {
-        /// How long ago the last one released everything, if one ended properly.
+        /// How long ago the last one released everything. `None` if there was none, or if it crashed or could not release
+        /// everything: a key may still be down then.
         since: Option<Duration>,
     },
-    /// A session runs. Any click or key may be the agent's.
+    /// A session runs, or is paused but has not let go of everything yet. Any click or key may be the agent's.
     Running,
     /// A session is paused.
     Paused {
-        /// How long ago the system took the last input.
+        /// How long ago the system took the last input, or the pause came, whichever was later.
         since: Duration,
     },
 }
@@ -56,6 +57,7 @@ fn read_state(directory: &Path) -> Result<DeviceState, Error> {
     };
     match file.try_lock_shared() {
         Ok(()) => {
+            let _ = file.unlock();
             let since = time_since(directory, "free ");
             return Ok(DeviceState::Free { since });
         }
@@ -107,13 +109,15 @@ impl DeviceHold {
         })
     }
 
-    /// For how long. What the agent sent just before can still arrive.
+    /// For how long. One input that was allowed just before can still be sent and arrive, so give it a moment before an answer
+    /// counts. Taking the hold does not wait for it, because a system that hangs would then hold up the question.
     pub fn held_for(&self) -> Duration {
         self.taken.elapsed()
     }
 }
 
-/// Closing the file is not enough: a program that is being started at this moment still has a copy of it.
+/// Closing the file is not enough: a process that this program is just starting has a copy of it for a moment, and with it
+/// the lock.
 impl Drop for DeviceHold {
     fn drop(&mut self) {
         let _ = self.locked.unlock();
@@ -149,6 +153,13 @@ fn open(directory: &Path, name: &str) -> Result<File, Error> {
 pub(crate) struct DeviceLock {
     directory: PathBuf,
     locked: File,
+}
+
+/// As with [`DeviceHold`].
+impl Drop for DeviceLock {
+    fn drop(&mut self) {
+        let _ = self.locked.unlock();
+    }
 }
 
 impl DeviceLock {
@@ -195,13 +206,6 @@ impl DeviceLock {
 
     fn say(&self, state: &str) -> Result<(), Error> {
         fs::write(self.directory.join(STATE), state).map_err(Error::system)
-    }
-}
-
-/// As with [`DeviceHold`]: the next session must not find the device busy.
-impl Drop for DeviceLock {
-    fn drop(&mut self) {
-        let _ = self.locked.unlock();
     }
 }
 

@@ -129,6 +129,11 @@ async fn a_stop_does_not_wait_for_a_system_that_hangs() {
         access.is_none(),
         "an access with a key held is not used again"
     );
+    assert_eq!(
+        device_state_in(desk.directory.path()),
+        Ok(DeviceState::Free { since: None }),
+        "nobody may believe that everything was released"
+    );
 }
 
 #[tokio::test]
@@ -262,4 +267,59 @@ async fn a_locked_screen_ends_the_session_and_ended_sharing_the_access() {
         assert_eq!(events.recv().await, Ok(Event::Stopped));
         assert_eq!(session.end().await.is_some(), comes_back, "{event:?}");
     }
+}
+
+#[tokio::test]
+async fn an_access_whose_sharing_ended_between_two_sessions_is_refused() {
+    let desk = desk();
+    let access = desk.session().await.end().await.expect("the access");
+    desk.screen.end_sharing();
+    let refused = Session::start(access, desk.options()).await;
+    let refused = refused.err().expect("the access is worth nothing");
+    assert!(refused.screen.is_none());
+    // The device is free, and a new access works.
+    desk.session().await;
+}
+
+/// The key goes up only after the pause, so others must not be told before.
+#[tokio::test]
+async fn a_pause_is_told_when_everything_is_released() {
+    let desk = desk();
+    let session = desk.session().await;
+    let stopper = session.stopper();
+    let directory = desk.directory.path().to_owned();
+    let (sender, seen) = std::sync::mpsc::channel();
+    desk.screen.after_inputs(1, move |screen| {
+        stopper.pause();
+        let _ = sender.send((screen.holds_anything(), device_state_in(&directory)));
+    });
+    let report = session.run(&long_series(), None).await;
+    assert_eq!(error(&report), Some("paused"));
+    assert_eq!(seen.recv(), Ok((true, Ok(DeviceState::Running))));
+    let state = device_state_in(desk.directory.path());
+    assert!(matches!(state, Ok(DeviceState::Paused { .. })), "{state:?}");
+
+    // A series that is refused sends nothing, so the time goes on.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    session.run(&long_series(), None).await;
+    let state = device_state_in(desk.directory.path());
+    assert!(
+        matches!(state, Ok(DeviceState::Paused { since }) if since >= Duration::from_millis(100)),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_look_nobody_waits_for_does_not_hold_up_the_next_command() {
+    let desk = desk();
+    let session = desk.session().await;
+    let short = Duration::from_millis(50);
+    desk.screen.hang(true);
+    let look = tokio::time::timeout(short, session.look(Look::default())).await;
+    assert!(look.is_err(), "{look:?}");
+    let elements = tokio::time::timeout(short, session.elements(None)).await;
+    assert!(elements.is_err(), "{elements:?}");
+    desk.screen.hang(false);
+    let look = tokio::time::timeout(Duration::from_secs(5), session.look(Look::default())).await;
+    assert!(matches!(look, Ok(Ok(_))), "{look:?}");
 }

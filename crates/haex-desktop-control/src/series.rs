@@ -451,6 +451,7 @@ impl Hands {
             tracing::warn!(%error, "something held could not be released, the access is given up");
             self.held.clear();
             self.control.lose_screen();
+            self.control.leave_unreleased();
             self.control.stop();
         }
     }

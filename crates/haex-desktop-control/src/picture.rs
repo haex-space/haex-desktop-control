@@ -45,8 +45,10 @@ impl fmt::Debug for Frame {
 impl Frame {
     /// Pixels as red, green, blue and alpha, row by row from the top.
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, Error> {
-        let expected = width as usize * height as usize * 4;
-        if expected == 0 || rgba.len() != expected {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if rgba.is_empty() || expected != Some(rgba.len()) {
             return Err(Error::system(format!(
                 "a picture of {width} x {height} with {} bytes",
                 rgba.len()

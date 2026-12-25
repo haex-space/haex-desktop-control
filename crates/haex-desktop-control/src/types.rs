@@ -351,7 +351,8 @@ pub enum Event {
     ScreenLocked,
     /// The system or the user ended the sharing of the screen. The session ends.
     SharingEnded,
-    /// The session has ended, for whatever reason, and nothing is held any more.
+    /// The session has ended, for whatever reason. Nothing is held any more, unless the system did not take the release;
+    /// [`DeviceState::Free`](crate::DeviceState::Free) then has no time.
     Stopped,
 }
 

@@ -1,7 +1,7 @@
 //! Whether a session may act. Changed from any thread, read before every single input.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{Notify, broadcast};
 
@@ -37,8 +37,32 @@ pub(crate) struct Control {
     /// Told once per pause: a hand on the mouse moves the pointer a hundred times a second.
     movement_told: AtomicBool,
     events: broadcast::Sender<Event>,
-    /// Gone once the session has ended and nothing is held any more.
-    lock: Mutex<Option<DeviceLock>>,
+    /// Something may still be held down although the session is over.
+    unreleased: AtomicBool,
+    others: Mutex<Others>,
+}
+
+/// What other programs are told.
+struct Others {
+    /// Gone once the session has ended.
+    lock: Option<DeviceLock>,
+    /// A series is at work, so input may still be on its way.
+    at_work: bool,
+    /// A pause came meanwhile. It is told when the series has let go of everything.
+    pause_untold: bool,
+}
+
+impl Others {
+    fn say_paused(&mut self) {
+        if self.at_work {
+            self.pause_untold = true;
+        } else if let Some(lock) = &self.lock
+            && let Err(error) = lock.say_paused()
+        {
+            // Others go on believing that the session runs, which is the safe mistake.
+            tracing::warn!(%error, "the pause could not be told to other programs");
+        }
+    }
 }
 
 impl Control {
@@ -49,8 +73,17 @@ impl Control {
             screen_lost: AtomicBool::new(false),
             movement_told: AtomicBool::new(false),
             events: broadcast::channel(32).0,
-            lock: Mutex::new(Some(lock)),
+            unreleased: AtomicBool::new(false),
+            others: Mutex::new(Others {
+                lock: Some(lock),
+                at_work: false,
+                pause_untold: false,
+            }),
         }
+    }
+
+    fn others(&self) -> MutexGuard<'_, Others> {
+        self.others.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn state(&self) -> SessionState {
@@ -93,10 +126,7 @@ impl Control {
             return;
         }
         self.changed.notify_waiters();
-        let lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(lock) = lock.as_ref() {
-            self.say_state(lock);
-        }
+        self.say_state(&mut self.others());
     }
 
     pub(crate) fn user_moved(&self) {
@@ -114,9 +144,8 @@ impl Control {
             ENDED => return Err(Error::Stopped),
             _ => {}
         }
-        let lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let lock = lock.as_ref().ok_or(Error::Stopped)?;
-        lock.say_running()?;
+        let mut others = self.others();
+        others.lock.as_ref().ok_or(Error::Stopped)?.say_running()?;
         self.movement_told.store(false, Ordering::SeqCst);
         let resumed = self.word.compare_exchange(
             before,
@@ -125,26 +154,29 @@ impl Control {
             Ordering::SeqCst,
         );
         if resumed.is_err() {
-            self.say_state(lock);
+            self.say_state(&mut others);
             return self.may_act(self.turn());
         }
         Ok(())
     }
 
-    /// After a series, when nothing is on its way to the system any more: a pause counts from here.
+    /// Before a series: until [`settled`](Self::settled), others are not told of a pause.
+    pub(crate) fn at_work(&self) {
+        self.others().at_work = true;
+    }
+
+    /// After a series, when nothing is on its way to the system any more: a pause that came meanwhile counts from here.
     pub(crate) fn settled(&self) {
-        let lock = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(lock) = lock.as_ref() {
-            self.say_state(lock);
+        let mut others = self.others();
+        others.at_work = false;
+        if std::mem::take(&mut others.pause_untold) {
+            self.say_state(&mut others);
         }
     }
 
-    fn say_state(&self, lock: &DeviceLock) {
-        if self.state() == SessionState::Paused
-            && let Err(error) = lock.say_paused()
-        {
-            // Others go on believing that the session runs, which is the safe mistake.
-            tracing::warn!(%error, "the pause could not be told to other programs");
+    fn say_state(&self, others: &mut Others) {
+        if self.state() == SessionState::Paused {
+            others.say_paused();
         }
     }
 
@@ -188,14 +220,17 @@ impl Control {
         !self.screen_lost.load(Ordering::SeqCst)
     }
 
-    /// The last thing a session does: from here on another one may start.
+    /// Something could not be released, or nobody knows whether it was.
+    pub(crate) fn leave_unreleased(&self) {
+        self.unreleased.store(true, Ordering::SeqCst);
+    }
+
+    /// The last thing a session does: from here on another one may start. That everything was released is said only if it is
+    /// true; otherwise the device looks as after a crash.
     pub(crate) fn free_device(&self) {
-        let lock = self
-            .lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let lock = self.others().lock.take();
         if let Some(lock) = lock
+            && !self.unreleased.load(Ordering::SeqCst)
             && let Err(error) = lock.say_free()
         {
             tracing::warn!(%error, "the end could not be told to other programs");
