@@ -63,6 +63,7 @@ struct World {
     next: u64,
     /// The front one last.
     windows: Vec<(WindowId, String)>,
+    /// Those of the front window last, so that they are painted and hit above the others.
     fields: Vec<Field>,
     programs: Vec<String>,
     focus: Option<ElementId>,
@@ -131,6 +132,7 @@ impl StandIn {
             area,
             clicks: 0,
         });
+        world.arrange();
         id
     }
 
@@ -213,11 +215,15 @@ impl StandIn {
 
     /// The user ends the sharing in the system's own sign. It ends every access given out so far.
     pub fn end_sharing(&self) {
-        {
+        let reports = {
             let mut world = self.world();
             world.ended = world.accesses;
+            // Together, so that it does not hit an access given out in between.
+            world.reports.clone()
+        };
+        if let Some(reports) = reports {
+            reports.sharing_ended();
         }
-        self.report(Reports::sharing_ended);
     }
 
     fn report(&self, what: impl FnOnce(&Reports)) {
@@ -260,6 +266,12 @@ impl StandIn {
 }
 
 impl World {
+    fn arrange(&mut self) {
+        let windows = &self.windows;
+        self.fields
+            .sort_by_key(|field| windows.iter().position(|(id, _)| *id == field.window));
+    }
+
     fn number(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -495,6 +507,7 @@ impl Screen for StandIn {
         if let Some(at) = world.windows.iter().position(|(id, _)| id.0 == element.0) {
             let window = world.windows.remove(at);
             world.windows.push(window);
+            world.arrange();
             return Ok(());
         }
         let field = world.fields.iter_mut().find(|field| field.id == element);

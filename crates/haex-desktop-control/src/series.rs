@@ -428,7 +428,10 @@ impl Hands {
 
     async fn release(&mut self, what: Held) -> Result<(), Error> {
         self.send(what, Press::Up).await?;
-        self.held.retain(|held| *held != what);
+        // Nearly always the last one.
+        if let Some(at) = self.held.iter().rposition(|held| *held == what) {
+            self.held.remove(at);
+        }
         Ok(())
     }
 
