@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 
-use crate::backend::{Backend, Press, Reports, Screen};
+use crate::backend::{Backend, MayStart, Press, Reports, Screen};
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::types::{
@@ -22,7 +22,7 @@ pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
 
 /// What reached the screen. Lost movements are not in it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     /// The pointer moved there.
     Moved(f64, f64),
@@ -30,6 +30,8 @@ pub enum Input {
     Button(Button, Press),
     /// A key.
     Key(Key, Press),
+    /// A piece of text.
+    Text(String),
     /// The wheel, right and down.
     Scrolled(i32, i32),
 }
@@ -72,6 +74,7 @@ struct World {
     inputs: Vec<Input>,
     /// After how many inputs in all something happens.
     script: Vec<(usize, Interference)>,
+    while_searching: Option<Interference>,
     background: u8,
     refuses: bool,
     hangs: bool,
@@ -238,6 +241,11 @@ impl StandIn {
         world.script.push((at, Box::new(what)));
     }
 
+    /// Something happens while the next program is searched, before it opens.
+    pub fn while_searching(&self, what: impl FnOnce(&Self) + Send + 'static) {
+        self.world().while_searching = Some(Box::new(what));
+    }
+
     async fn answer(&self) {
         if self.world().hangs {
             std::future::pending::<()>().await;
@@ -247,7 +255,7 @@ impl StandIn {
     fn take(&self, input: Input) {
         let due: Vec<Interference> = {
             let mut world = self.world();
-            world.apply(input);
+            world.apply(&input);
             world.inputs.push(input);
             let count = world.inputs.len();
             let script = std::mem::take(&mut world.script);
@@ -275,8 +283,8 @@ impl World {
         self.next
     }
 
-    fn apply(&mut self, input: Input) {
-        match input {
+    fn apply(&mut self, input: &Input) {
+        match *input {
             Input::Moved(x, y) => self.pointer = (x, y),
             Input::Button(button, Press::Down) => {
                 self.held_buttons.insert(button);
@@ -303,6 +311,11 @@ impl World {
             Input::Key(key, Press::Up) => {
                 self.held_keys.remove(&key);
             }
+            Input::Text(ref text) => {
+                for character in text.chars() {
+                    self.write(Key::Character(character));
+                }
+            }
             Input::Scrolled(..) => {}
         }
     }
@@ -319,6 +332,9 @@ impl World {
             .find(|field| Some(field.id) == focus && field.kind != Kind::Button);
         if let Some(field) = field {
             match key {
+                Key::Character(character) if self.held_keys.contains(&Key::Shift) => {
+                    field.text.extend(character.to_uppercase());
+                }
                 Key::Character(character) => field.text.push(character),
                 Key::Enter => field.text.push('\n'),
                 Key::Backspace => drop(field.text.pop()),
@@ -482,6 +498,12 @@ impl Screen for StandIn {
         Ok(())
     }
 
+    async fn type_text(&mut self, text: &str) -> Result<(), Error> {
+        self.answer().await;
+        self.take(Input::Text(text.into()));
+        Ok(())
+    }
+
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error> {
         self.answer().await;
         self.take(Input::Key(key, press));
@@ -512,8 +534,17 @@ impl Screen for StandIn {
         Ok(())
     }
 
-    async fn open_program(&mut self, name: &str) -> Result<(), Error> {
+    async fn settled(&mut self) -> Result<(), Error> {
         self.answer().await;
+        Ok(())
+    }
+
+    async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
+        self.answer().await;
+        let meanwhile = self.world().while_searching.take();
+        if let Some(what) = meanwhile {
+            what(self);
+        }
         let matches: Vec<String> = {
             let world = self.world();
             let programs = world.programs.iter();
@@ -528,6 +559,7 @@ impl Screen for StandIn {
                 matches,
             });
         }
+        may_start()?;
         self.add_window(name);
         Ok(())
     }

@@ -1,5 +1,6 @@
 //! Pictures: cut out, made smaller, compared.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,12 +19,22 @@ const ONE_IN: usize = 50;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// The pixels of a screen. Its `Debug` shows only the size.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Frame {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    pointer: HashSet<(u32, u32)>,
 }
+
+/// Two are the same when they show the same, wherever the pointer is.
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        (self.width, self.height) == (other.width, other.height) && self.rgba == other.rgba
+    }
+}
+
+impl Eq for Frame {}
 
 impl fmt::Debug for Frame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -47,7 +58,15 @@ impl Frame {
             width,
             height,
             rgba,
+            pointer: HashSet::new(),
         })
+    }
+
+    /// The pixels where the pointer is. A picture should not show it, but some systems paint it in all the same, and then
+    /// the place under it must not count as changed.
+    pub fn with_pointer(mut self, pixels: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        self.pointer = pixels.into_iter().collect();
+        self
     }
 
     fn whole(&self) -> Region {
@@ -82,12 +101,18 @@ impl Frame {
             .flat_map(|row| self.row(region, row))
             .copied()
             .collect();
+        let pointer = self.pointer.iter();
+        let pointer = pointer
+            .filter_map(|(x, y)| Some((x.checked_sub(region.x)?, y.checked_sub(region.y)?)))
+            .filter(|(x, y)| *x < region.width && *y < region.height)
+            .collect();
         Ok((
             region,
             Self {
                 width: region.width,
                 height: region.height,
                 rgba,
+                pointer,
             },
         ))
     }
@@ -125,6 +150,8 @@ impl Frame {
             width,
             height,
             rgba,
+            // What is compared is never made smaller.
+            pointer: HashSet::new(),
         }
     }
 }
@@ -230,19 +257,25 @@ impl Remembered {
             width,
             height,
         };
-        let different = (0..height)
-            .flat_map(|row| {
-                let before = self.source.row(square, row).as_chunks::<4>().0.iter();
-                before.zip(now.row(square, row).as_chunks::<4>().0)
-            })
-            .filter(|(before, now)| {
-                before[..3]
-                    .iter()
-                    .zip(&now[..3])
-                    .any(|(before, now)| before.abs_diff(*now) > COLOUR_TOLERANCE)
-            })
-            .count();
-        different * ONE_IN <= width as usize * height as usize
+        let (mut compared, mut different) = (0, 0);
+        for row in 0..height {
+            let before = self.source.row(square, row).as_chunks::<4>().0.iter();
+            let pixels = before.zip(now.row(square, row).as_chunks::<4>().0);
+            for (column, (before, after)) in (x..).zip(pixels) {
+                let place = (column, y + row);
+                if self.source.pointer.contains(&place) || now.pointer.contains(&place) {
+                    continue;
+                }
+                compared += 1;
+                let mut colours = before[..3].iter().zip(&after[..3]);
+                if colours.any(|(before, after)| before.abs_diff(*after) > COLOUR_TOLERANCE) {
+                    different += 1;
+                }
+            }
+        }
+        // What the pointer hides nobody has looked at. Too much of it is as good as a change.
+        let all = width as usize * height as usize;
+        compared * 2 >= all && different * ONE_IN <= compared
     }
 }
 

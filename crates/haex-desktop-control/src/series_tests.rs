@@ -79,9 +79,25 @@ fn typed(text: &str) -> Step {
     Step::Type { text: text.into() }
 }
 
+/// One key after the other.
+fn letters(text: &str) -> Vec<Step> {
+    text.chars()
+        .map(|letter| Step::Keys {
+            keys: vec![Key::Character(letter)],
+        })
+        .collect()
+}
+
 fn failure(report: &Report) -> Option<(usize, &'static str)> {
     let failed = report.failed.as_ref()?;
     assert_eq!(report.done, failed.step);
+    Some((failed.step, failed.error.code()))
+}
+
+/// Texts are checked before anything is done.
+fn refusal(report: &Report) -> Option<(usize, &'static str)> {
+    let failed = report.failed.as_ref()?;
+    assert_eq!(report.done, 0);
     Some((failed.step, failed.error.code()))
 }
 
@@ -120,6 +136,39 @@ async fn a_series_ends_at_the_first_step_that_fails() {
     assert_eq!(failure(&report), Some((1, "program_not_found")));
     assert_eq!(desk.screen.windows(), ["Letter", "Editor"]);
     assert_eq!(desk.screen.inputs(), []);
+}
+
+/// The question to the user may come while the program is still searched.
+#[tokio::test]
+async fn no_program_starts_into_a_question_to_the_user() {
+    let mut desk = desk();
+    desk.screen.add_program("Editor");
+    let (hold, held) = std::sync::mpsc::channel();
+    let path = desk.directory.path().to_owned();
+    desk.screen.while_searching(move |_| {
+        let taken = crate::DeviceHold::take_in(&path).expect("it can be held");
+        hold.send(taken).expect("the test waits");
+    });
+    let open = [Step::OpenProgram {
+        name: "Editor".into(),
+    }];
+    let report = desk.hands.run(&open, None).await;
+    assert_eq!(failure(&report), Some((0, "paused")));
+    assert_eq!(desk.screen.windows(), ["Letter"]);
+    drop(held);
+    let report = desk.hands.run(&open, None).await;
+    assert_eq!(failure(&report), None);
+}
+
+#[tokio::test]
+async fn with_shift_the_case_of_a_key_does_not_matter() {
+    let mut desk = desk();
+    let keys = |letter| Step::Keys {
+        keys: vec![Key::Shift, Key::Character(letter)],
+    };
+    let report = desk.run(&[click(FIELD), keys('a'), keys('A')]).await;
+    assert_eq!(failure(&report), None);
+    assert_eq!(desk.screen.text(desk.field), "AA");
 }
 
 #[tokio::test]
@@ -210,18 +259,109 @@ async fn a_drag_holds_the_button_from_start_to_end() {
 }
 
 #[tokio::test]
-async fn nothing_follows_a_stop_between_two_characters() {
+async fn nothing_follows_a_stop_between_two_keys() {
     let mut desk = desk();
     let control = desk.control.clone();
-    // Three characters, each down and up, and the fourth down.
+    // Three keys, each down and up, and the fourth down.
     desk.screen.after_inputs(7, move |_| control.stop());
-    let report = desk.hands.run(&[typed(&"x".repeat(5000))], None).await;
-    assert_eq!(failure(&report), Some((0, "stopped")));
+    let report = desk.hands.run(&letters(&"x".repeat(5000)), None).await;
+    assert_eq!(failure(&report), Some((3, "stopped")));
     desk.hands.release_all().await;
     let inputs = desk.screen.inputs();
     assert_eq!(inputs.len(), 8, "only the release follows");
     assert_eq!(inputs[7], Input::Key(Key::Character('x'), Press::Up));
     assert!(!desk.screen.holds_anything());
+}
+
+/// One key after the other once brought down the desktop of a user.
+#[tokio::test(start_paused = true)]
+async fn a_text_goes_in_pieces_with_pauses() {
+    let mut desk = desk();
+    let line = "ä".repeat(220);
+    let begun = tokio::time::Instant::now();
+    let report = desk
+        .hands
+        .run(&[typed(&format!("{line}\r\nb\tc"))], None)
+        .await;
+    assert_eq!(failure(&report), None);
+    let key = |key| [Input::Key(key, Press::Down), Input::Key(key, Press::Up)];
+    let text = |text: &str| Input::Text(text.into());
+    let mut expected = vec![text(&line[..200]), text(&line[..200]), text(&line[..40])];
+    expected.extend(key(Key::Enter));
+    expected.push(text("b"));
+    expected.extend(key(Key::Tab));
+    expected.push(text("c"));
+    assert_eq!(desk.screen.inputs(), expected);
+    assert!(
+        begun.elapsed() >= 5 * AFTER_TEXT + 2 * BETWEEN,
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn at_most_one_piece_of_a_text_follows_a_stop() {
+    let mut desk = desk();
+    let control = desk.control.clone();
+    desk.screen.after_inputs(2, move |_| control.stop());
+    let report = desk.hands.run(&[typed(&"x".repeat(5000))], None).await;
+    assert_eq!(failure(&report), Some((0, "stopped")));
+    assert_eq!(desk.screen.inputs().len(), 2);
+}
+
+/// Else many series, each given up at once, would type without any pause.
+#[tokio::test(start_paused = true)]
+async fn the_pause_after_a_text_outlives_its_series() {
+    let mut desk = desk();
+    let text = [typed("x")];
+    for _ in 0..10 {
+        let series = desk.hands.run(&text, None);
+        let given_up = tokio::time::timeout(Duration::from_millis(1), series).await;
+        assert!(given_up.is_err());
+    }
+    assert_eq!(desk.screen.inputs().len(), 1);
+    let report = desk.hands.run(&text, None).await;
+    assert_eq!(failure(&report), None);
+    assert_eq!(desk.screen.inputs().len(), 2);
+}
+
+/// Else others would be told that nothing comes any more, and then the text would come.
+#[tokio::test(start_paused = true)]
+async fn an_access_with_something_still_on_its_way_is_given_up() {
+    let mut desk = desk();
+    desk.hands.release_all().await;
+    assert!(desk.control.has_screen());
+    desk.screen.hang(true);
+    let text = [typed("x")];
+    let series = desk.hands.run(&text, None);
+    let given_up = tokio::time::timeout(Duration::from_millis(1), series).await;
+    assert!(given_up.is_err());
+    desk.hands.release_all().await;
+    assert!(!desk.control.has_screen());
+}
+
+/// Many short texts are as bad as a long one.
+#[tokio::test(start_paused = true)]
+async fn too_much_text_is_refused_before_anything_is_written() {
+    let mut desk = desk();
+    let long = "x".repeat(PIECE * MOST_PIECES + 1);
+    let lines = "x\n".repeat(MOST_PIECES / 2 + 1);
+    let many = vec![typed("x"); MOST_PIECES + 1];
+    let last = MOST_PIECES;
+    for (steps, at) in [
+        (vec![typed(&long)], 0),
+        (vec![typed(&lines)], 0),
+        (many, last),
+    ] {
+        let report = desk.hands.run(&steps, None).await;
+        assert_eq!(refusal(&report), Some((at, "invalid_step")));
+    }
+    let report = desk.hands.run(&[typed("a"), typed("b\u{7}")], None).await;
+    assert_eq!(refusal(&report), Some((1, "invalid_step")));
+    assert_eq!(desk.screen.inputs(), []);
+    let most = "x".repeat(PIECE * MOST_PIECES);
+    let report = desk.hands.run(&[typed(&most)], None).await;
+    assert_eq!(failure(&report), None);
 }
 
 #[tokio::test]
@@ -249,11 +389,11 @@ async fn nothing_goes_through_while_somebody_holds_the_device() {
     desk.screen.after_inputs(3, move |_| {
         let _ = sender.send(crate::DeviceHold::take_in(&directory));
     });
-    let report = desk.hands.run(&[typed("abcdef")], None).await;
+    let report = desk.hands.run(&letters("abcdef"), None).await;
     let hold = holds.recv().expect("it was taken").expect("it is held");
-    assert_eq!(failure(&report), Some((0, "paused")));
+    assert_eq!(failure(&report), Some((2, "paused")));
     desk.hands.release_all().await;
-    assert_eq!(desk.screen.inputs().len(), 4, "only the release follows");
+    assert_eq!(desk.screen.inputs().len(), 4, "only the release followed");
     assert_eq!(
         desk.hands.look(Look::default()).await.err(),
         Some(Error::Paused)
@@ -271,7 +411,7 @@ async fn an_access_that_cannot_release_a_key_is_given_up() {
         screen.hang(true);
         control.pause();
     });
-    let report = desk.hands.run(&[typed("abc")], None).await;
+    let report = desk.hands.run(&letters("abc"), None).await;
     assert_eq!(failure(&report), Some((0, "paused")));
     desk.hands.release_all().await;
     assert_eq!(
@@ -406,8 +546,8 @@ async fn a_series_does_not_survive_a_short_pause() {
         control.pause();
         control.resume().expect("it goes on");
     });
-    let report = desk.hands.run(&[typed("abcdef")], None).await;
-    assert_eq!(failure(&report), Some((0, "paused")));
+    let report = desk.hands.run(&letters("abcdef"), None).await;
+    assert_eq!(failure(&report), Some((1, "paused")));
     desk.hands.release_all().await;
     let report = desk.hands.run(&[typed("a")], None).await;
     assert_eq!(failure(&report), None);

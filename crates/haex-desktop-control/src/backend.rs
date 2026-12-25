@@ -31,7 +31,7 @@ pub trait Screen: Send {
     /// What works with this access.
     fn abilities(&self) -> Abilities;
 
-    /// The screens, the main one first.
+    /// The screens, the main one first, as far as the system tells which that is.
     fn screens(&self) -> Vec<ScreenInfo>;
 
     /// A token with which the next access need not ask the user, where the system gives one.
@@ -64,6 +64,9 @@ pub trait Screen: Send {
     /// Turns the wheel by notches.
     async fn scroll(&mut self, right: i32, down: i32) -> Result<(), Error>;
 
+    /// Types a short text without line ends, in one go. No key stays down after it.
+    async fn type_text(&mut self, text: &str) -> Result<(), Error>;
+
     /// Presses or releases a key.
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error>;
 
@@ -73,9 +76,15 @@ pub trait Screen: Send {
     /// Gives an element a text by its own interface.
     async fn set_element_text(&mut self, element: ElementId, text: &str) -> Result<(), Error>;
 
-    /// Opens the one program with this name.
-    async fn open_program(&mut self, name: &str) -> Result<(), Error>;
+    /// Returns when nothing that was sent is on its way any more, also of calls that were given up.
+    async fn settled(&mut self) -> Result<(), Error>;
+
+    /// Opens the one program with this name. Finding it may take a while, so `may_start` is asked right before it starts.
+    async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error>;
 }
+
+/// Whether something may still be done, or the reason why not.
+pub type MayStart<'a> = &'a (dyn Fn() -> Result<(), Error> + Send + Sync);
 
 /// Down or up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

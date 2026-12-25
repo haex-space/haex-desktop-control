@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::time::sleep;
+use tokio::time::{sleep, sleep_until};
 
 use crate::backend::{Press, Screen};
 use crate::control::{Control, Turn};
@@ -23,9 +23,21 @@ const MOVES: u32 = 3;
 const ARRIVAL: Duration = Duration::from_millis(100);
 /// How long the system may take to release one key before it is given up.
 const RELEASE: Duration = Duration::from_millis(200);
-/// Between two clicks of a double click, and between two movements of a drag.
+/// How long the system may take for what is still on its way when a series ends.
+const SETTLED: Duration = Duration::from_secs(1);
+/// Between two clicks of a double click, two movements of a drag, and two presses of keys.
 const BETWEEN: Duration = Duration::from_millis(20);
 const DRAG_MOVES: u32 = 10;
+/// A text goes in pieces of this many characters, with a pause after each, and a series has at most so many pieces.
+///
+/// Typing can make a desktop pass open files between its programs. Where they come faster than they are taken they pile up,
+/// and past the limit of the user every program that passes files fails, also the desktop's own. On COSMIC 1.12, 1000
+/// characters sent one by one left nearly 4000 files waiting and brought the desktop down. There, every piece also makes
+/// Xwayland load two keyboard tables, for up to 100 ms each: with a shorter pause they pile up as long as text comes.
+/// A stop comes at most one piece late.
+const PIECE: usize = 100;
+const AFTER_TEXT: Duration = Duration::from_millis(250);
+const MOST_PIECES: usize = 150;
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// The steps are done; whether they changed something is worth no longer wait.
 const LAST_LOOK: Duration = Duration::from_secs(1);
@@ -37,12 +49,83 @@ enum Held {
     Button(Button),
 }
 
+/// A part of a text that goes to the system in one go.
+#[derive(Debug, PartialEq, Eq)]
+enum Piece {
+    Text(String),
+    Key(Key),
+}
+
+fn pieces(text: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut plain = String::new();
+    let mut length = 0;
+    // Windows writes its line ends with two characters, which would press enter twice.
+    for character in text.replace("\r\n", "\n").chars() {
+        let key = match character {
+            '\n' | '\r' => Some(Key::Enter),
+            '\t' => Some(Key::Tab),
+            _ => None,
+        };
+        if (key.is_some() || length == PIECE) && length > 0 {
+            pieces.push(Piece::Text(std::mem::take(&mut plain)));
+            length = 0;
+        }
+        match key {
+            Some(key) => pieces.push(Piece::Key(key)),
+            None => {
+                plain.push(character);
+                length += 1;
+            }
+        }
+    }
+    if length > 0 {
+        pieces.push(Piece::Text(plain));
+    }
+    pieces
+}
+
+/// Before the first step, so that no half of a text is written.
+fn check_texts(steps: &[Step]) -> Result<(), Failure> {
+    let mut count = 0;
+    for (index, step) in steps.iter().enumerate() {
+        let Step::Type { text } = step else { continue };
+        let refused = |what| {
+            let error = Error::InvalidStep { what };
+            Err(Failure { step: index, error })
+        };
+        let written = |character: &char| matches!(character, '\n' | '\r' | '\t');
+        if text.chars().any(|one| one.is_control() && !written(&one)) {
+            return refused("a character that no key can write".into());
+        }
+        // No text that long fits, so it need not be cut to know that.
+        let long = text.chars().nth(PIECE * MOST_PIECES).is_some();
+        count += if long {
+            MOST_PIECES + 1
+        } else {
+            pieces(text).len()
+        };
+        if count <= MOST_PIECES {
+            continue;
+        }
+        return refused(format!(
+            "too much text at once: {MOST_PIECES} pieces are allowed. A piece has up to {PIECE} \
+                 characters, a line end or a tab is one of its own. Look whether the text arrives, then go on"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) struct Hands {
     screen: Box<dyn Screen>,
     control: Arc<Control>,
     hold: HoldCheck,
     turn: Turn,
     held: Vec<Held>,
+    /// When the next piece of text may follow.
+    text_from: Option<tokio::time::Instant>,
+    /// A piece of text was sent and not answered.
+    typing: bool,
     last: Option<Remembered>,
 }
 
@@ -54,6 +137,8 @@ impl Hands {
             control,
             hold,
             held: Vec::new(),
+            text_from: None,
+            typing: false,
             last: None,
         }
     }
@@ -116,6 +201,13 @@ impl Hands {
 
     pub(crate) async fn run(&mut self, steps: &[Step], picture: Option<PictureId>) -> Report {
         let turn = self.begin_turn();
+        if let Err(failure) = check_texts(steps) {
+            return Report {
+                done: 0,
+                failed: Some(failure),
+                changed: None,
+            };
+        }
         let mut done = 0;
         let mut failed = None;
         for step in steps {
@@ -177,15 +269,24 @@ impl Hands {
                 self.screen.scroll(*right, *down).await?;
             }
             Step::Type { text } => {
-                // Windows writes its line ends with two characters, which would press enter twice.
-                for character in text.replace("\r\n", "\n").chars() {
-                    let key = match character {
-                        '\n' | '\r' => Key::Enter,
-                        '\t' => Key::Tab,
-                        character => Key::Character(character),
-                    };
-                    self.press(Held::Key(key)).await?;
-                    self.release(Held::Key(key)).await?;
+                for piece in pieces(text) {
+                    match piece {
+                        Piece::Text(text) => {
+                            // An earlier series may have been given up in its pause.
+                            self.text_settled().await;
+                            self.may_act().await?;
+                            // Noted first: if the call is given up halfway, it may be typed all the same.
+                            self.typing = true;
+                            self.screen.type_text(&text).await?;
+                            self.text_typed();
+                            self.text_settled().await;
+                        }
+                        Piece::Key(key) => {
+                            self.press(Held::Key(key)).await?;
+                            self.release(Held::Key(key)).await?;
+                            sleep(BETWEEN).await;
+                        }
+                    }
                 }
             }
             Step::Keys { keys } => self.keys(keys).await?,
@@ -199,7 +300,9 @@ impl Hands {
             }
             Step::OpenProgram { name } => {
                 self.may_act().await?;
-                self.screen.open_program(name).await?;
+                let (control, turn, hold) = (&self.control, self.turn, &self.hold);
+                let may_start = || may_act(control, turn, hold);
+                self.screen.open_program(name, &may_start).await?;
             }
             Step::Wait { at_most } => self.wait((*at_most).min(LONGEST_WAIT)).await?,
         }
@@ -223,6 +326,7 @@ impl Hands {
         for key in keys.iter().rev() {
             self.release(Held::Key(*key)).await?;
         }
+        sleep(BETWEEN).await;
         Ok(())
     }
 
@@ -325,11 +429,19 @@ impl Hands {
     /// leave no time to notice that nobody waits for the series any more.
     async fn may_act(&self) -> Result<(), Error> {
         tokio::task::yield_now().await;
-        self.control.may_act(self.turn)?;
-        if self.hold.is_held() {
-            return Err(Error::Paused);
+        may_act(&self.control, self.turn, &self.hold)
+    }
+
+    fn text_typed(&mut self) {
+        self.typing = false;
+        self.text_from = Some(tokio::time::Instant::now() + AFTER_TEXT);
+    }
+
+    /// The pause after a piece of text. It is due also when the series has ended meanwhile.
+    pub(crate) async fn text_settled(&self) {
+        if let Some(from) = self.text_from {
+            sleep_until(from).await;
         }
-        Ok(())
     }
 
     async fn press(&mut self, what: Held) -> Result<(), Error> {
@@ -355,22 +467,44 @@ impl Hands {
         }
     }
 
-    /// Asks nobody whether it may: releasing is always right. What cannot be released goes with the access itself, so the
-    /// session ends then and the access is not used again.
+    /// Asks nobody whether it may: releasing is always right. After it nothing is on its way to the system any more. What
+    /// cannot be released or never arrives goes with the access itself, so the session ends then and the access is not used
+    /// again.
     pub(crate) async fn release_all(&mut self) {
         while let Some(what) = self.held.pop() {
-            let error = match tokio::time::timeout(RELEASE, self.send(what, Press::Up)).await {
-                Ok(Ok(())) => continue,
-                Ok(Err(error)) => error,
-                Err(_) => Error::system("no answer"),
-            };
-            tracing::warn!(%error, "something held could not be released, the access is given up");
-            self.held.clear();
-            self.control.lose_screen();
-            self.control.leave_unreleased();
-            self.control.stop();
+            let released = tokio::time::timeout(RELEASE, self.send(what, Press::Up)).await;
+            if let Err(error) = released.unwrap_or_else(|_| Err(Error::system("no answer"))) {
+                return self.give_up(&error);
+            }
+        }
+        if !self.control.has_screen() {
+            // The way to the system is gone, and with it what was still on it.
+            return;
+        }
+        let settled = tokio::time::timeout(SETTLED, self.screen.settled()).await;
+        if let Err(error) = settled.unwrap_or_else(|_| Err(Error::system("no answer"))) {
+            return self.give_up(&error);
+        }
+        if self.typing {
+            self.text_typed();
         }
     }
+
+    fn give_up(&mut self, error: &Error) {
+        tracing::warn!(%error, "something held or sent did not get through, the access is given up");
+        self.held.clear();
+        self.control.lose_screen();
+        self.control.leave_unreleased();
+        self.control.stop();
+    }
+}
+
+fn may_act(control: &Control, turn: Turn, hold: &HoldCheck) -> Result<(), Error> {
+    control.may_act(turn)?;
+    if hold.is_held() {
+        return Err(Error::Paused);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

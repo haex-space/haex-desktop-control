@@ -194,7 +194,8 @@ pub enum Button {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)]
 pub enum Key {
-    /// The key or keys that write this character.
+    /// The key that writes this character without another one. With shift, control, alt or super before it, the case does
+    /// not matter.
     Character(char),
     /// `Function(1)` to `Function(24)`.
     Function(u8),

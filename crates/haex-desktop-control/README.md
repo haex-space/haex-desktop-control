@@ -3,8 +3,10 @@
 Lets a program see the screen and operate pointer and keyboard, with a stop that works. It knows no model, no provider and no
 approvals: those are the business of the program that uses it.
 
-**State**: the rules and a stand-in for tests. The first system, Linux with Wayland, comes next; until then `system()` answers
-`unsupported`.
+**State**: the rules, a stand-in for tests, and Linux with Wayland, tried on COSMIC only. It needs a portal that opens the
+direct way for input (`ConnectToEIS`) and tells where the pointer is, and `login1`, which tells when the screen is locked.
+Without `ei_text` there is no keyboard. Elements cannot be listed yet. On every other
+system `system()` answers `Unsupported`.
 
 ## Use
 
@@ -31,10 +33,14 @@ when the test says so.
 
 - **One session per device**, also between programs. A crash frees the device. `device_state()` tells a program that does not
   own the session whether an agent is at work.
-- **A stop holds.** `stop` works from any thread and never waits. It is checked before every single input, also between two
-  characters, and what is held is released. The same happens when the session is dropped, when nobody waits for a series any
-  more, and when the calling program hangs for 5 seconds during a series. A program that hangs without a series sends nothing,
-  but keeps the device until it ends.
+- **A stop holds.** `stop` works from any thread and never waits. It is checked before every single input, and what is held is
+  released. A text goes in pieces of 100 characters, so at most one piece follows a stop. The same happens when the session is
+  dropped, when nobody waits for a series any more, and when the calling program hangs for 5 seconds during a series. A program
+  that hangs without a series sends nothing, but keeps the device until it ends.
+- **Typing cannot flood the desktop.** There is a pause after every piece of a text and every shortcut, and a series may have
+  150 pieces at most; more is refused before anything is written.
+- **The user comes first.** When they move the pointer, the session pauses; when the screen is locked or the sharing ends, it
+  stops. A system that would not tell this gives no access.
 - **A question to the user holds the agent back.** While any program has a `DeviceHold`, no session gets anything through.
 - **A position belongs to a picture.** It must be the last one, and the place must still look as it did there.
 - **A click needs a pointer that arrived.** Otherwise nothing is pressed.
@@ -42,7 +48,11 @@ when the test says so.
 - **The value of a password field is never handed out**, provided the system marks the field as one.
 - **No picture and no typed text is written** to a disk or a log. `Debug` shows sizes only.
 
-What it does not guarantee: a program in a sandbox with a runtime directory of its own does not see the sessions of others.
+What it does not guarantee:
+
+- A program in a sandbox with a runtime directory of its own does not see the sessions of others.
+- Wayland does not tell who moved the pointer, only where it is. A movement of the user is not noticed where it ends at most 3
+  pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
 
 ## License
 

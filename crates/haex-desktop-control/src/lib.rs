@@ -5,17 +5,23 @@ mod caller;
 mod control;
 mod error;
 mod lock;
+#[cfg(target_os = "linux")]
+mod own_movement;
 mod picture;
+#[cfg(target_os = "linux")]
+mod programs;
 mod series;
 mod session;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
 mod types;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use std::sync::Arc;
 
 pub use async_trait::async_trait;
-pub use backend::{Backend, Press, Reports, Screen};
+pub use backend::{Backend, MayStart, Press, Reports, Screen};
 pub use control::SessionState;
 pub use error::Error;
 #[cfg(feature = "stand-in")]
@@ -27,6 +33,16 @@ pub use types::*;
 
 /// The way to the screen of this device, or [`Error::Unsupported`] with the reason why there is none.
 pub fn system() -> Result<Arc<dyn Backend>, Error> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
+            return Ok(Arc::new(wayland::Wayland));
+        }
+        Err(Error::Unsupported {
+            reason: "only desktops with Wayland are supported yet".into(),
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
     Err(Error::Unsupported {
         reason: format!("{} is not supported yet", std::env::consts::OS),
     })
