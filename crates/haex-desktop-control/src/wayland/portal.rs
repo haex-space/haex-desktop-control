@@ -66,7 +66,7 @@ impl Portal {
             };
             // It may have been locked while the system asked the user.
             while let Some(Some(locked)) = desk.locks.next().now_or_never() {
-                watch.locked(locked);
+                watch.ends.locked(locked);
             }
             if answer.send(Ok(allowed)).is_ok() {
                 let Desk {
@@ -77,7 +77,7 @@ impl Portal {
                 } = &mut desk;
                 tokio::select! {
                     ended = serve(direct, received, &watch) => if ended.is_err() {
-                        watch.sharing_ended();
+                        watch.ends.sharing_ended();
                     },
                     () = watch_sharing(session, locks, &watch) => {}
                     _ = gone => {}
@@ -358,12 +358,12 @@ async fn watch_sharing(
     let mut closed = std::pin::pin!(closed);
     loop {
         tokio::select! {
-            () = &mut closed => return watch.sharing_ended(),
+            () = &mut closed => return watch.ends.sharing_ended(),
             locked = locks.next() => match locked {
-                Some(locked) => watch.locked(locked),
+                Some(locked) => watch.ends.locked(locked),
                 None => {
                     tracing::warn!("the login service is gone, the access ends");
-                    return watch.sharing_ended();
+                    return watch.ends.sharing_ended();
                 }
             },
         }

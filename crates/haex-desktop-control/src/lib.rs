@@ -3,8 +3,12 @@
 mod backend;
 mod caller;
 mod control;
+#[cfg(target_os = "linux")]
+mod ends;
 mod error;
 mod lock;
+#[cfg(target_os = "linux")]
+mod named;
 #[cfg(target_os = "linux")]
 mod own_movement;
 mod picture;

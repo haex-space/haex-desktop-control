@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 use crate::backend::MayStart;
 use crate::error::Error;
+use crate::named::{Named, find};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Program {
@@ -223,36 +224,13 @@ fn words(command: &str, codes: &Codes<'_>) -> Option<Vec<String>> {
     (!quoted).then_some(words)
 }
 
-/// The one program with this name; else the one whose name contains it.
-fn find(programs: &[Program], name: &str) -> Result<Program, Error> {
-    let wanted = name.trim().to_lowercase();
-    let with = |fits: &dyn Fn(&str) -> bool| -> Vec<&Program> {
-        let mut found: Vec<&Program> = Vec::new();
-        for program in programs {
-            let named = program.names.iter().any(|name| fits(&name.to_lowercase()));
-            // Some programs bring two entries that do the same.
-            let same = |other: &&Program| {
-                (&other.command, &other.directory) == (&program.command, &program.directory)
-            };
-            if named && !found.iter().any(same) {
-                found.push(program);
-            }
-        }
-        found
-    };
-    let mut found = with(&|name| name == wanted);
-    if found.is_empty() && !wanted.is_empty() {
-        found = with(&|name| name.contains(&wanted));
+impl Named for Program {
+    fn names(&self) -> &[String] {
+        &self.names
     }
-    match found[..] {
-        [program] => Ok(program.clone()),
-        _ => Err(Error::ProgramNotFound {
-            name: name.into(),
-            matches: found
-                .iter()
-                .filter_map(|program| program.names.first().cloned())
-                .collect(),
-        }),
+
+    fn same(&self, other: &Self) -> bool {
+        (&self.command, &self.directory) == (&other.command, &other.directory)
     }
 }
 

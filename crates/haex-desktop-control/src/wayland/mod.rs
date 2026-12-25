@@ -139,7 +139,7 @@ impl Screen for Access {
     }
 
     fn report_to(&mut self, reports: Reports) {
-        self.watch.report_to(reports);
+        self.watch.ends.report_to(reports);
     }
 
     async fn frame(&mut self, screen: ScreenId) -> Result<Frame, Error> {
