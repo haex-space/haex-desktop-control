@@ -456,3 +456,27 @@ async fn the_windows_are_listed_with_what_is_in_the_front_one() {
     let elements = desk.hands.elements(None).await.expect("a list");
     assert_eq!(names(&elements), ["Sheet", "Letter", "Text"]);
 }
+
+#[tokio::test]
+async fn a_click_hits_the_front_window() {
+    let mut desk = desk();
+    let sheet = desk.screen.add_window("Sheet");
+    let area = Region {
+        x: 100,
+        y: 100,
+        width: 200,
+        height: 40,
+    };
+    let cell = desk.screen.add_field(sheet, Kind::Text, "Cell", area);
+    desk.run(&[click(FIELD)]).await;
+    let clicks = |desk: &Desk| (desk.screen.clicks(desk.field), desk.screen.clicks(cell));
+    assert_eq!(clicks(&desk), (0, 1));
+    let elements = desk.hands.elements(None).await.expect("a list");
+    let letter = elements.iter().find(|element| element.name == "Letter");
+    let element = letter.expect("the window is listed").id;
+    desk.run(&[Step::PressElement { element }]).await;
+    let report = desk.run(&[click(FIELD), typed("a")]).await;
+    assert_eq!(failure(&report), None);
+    assert_eq!(clicks(&desk), (1, 1));
+    assert_eq!(desk.screen.text(desk.field), "a");
+}

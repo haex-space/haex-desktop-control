@@ -21,7 +21,7 @@ const HOLD: &str = "haex-desktop-control.hold";
 pub enum DeviceState {
     /// No session.
     Free {
-        /// How long ago the last one released everything. `None` if there was none, or if it crashed or could not release
+        /// How long ago the last one released everything it held. `None` if there was none, or if it crashed or could not release
         /// everything: a key may still be down then.
         since: Option<Duration>,
     },
@@ -80,7 +80,7 @@ fn time_since(directory: &Path, state: &str) -> Option<Duration> {
 /// Makes every session on this device wait, whichever program it belongs to, until this is dropped. A crash frees it too.
 ///
 /// For the time in which the user is asked something: the agent must neither answer nor cover the question. Several can be held at
-/// once, and the session waits for the last. No [`resume`](crate::Session::resume) is needed afterwards.
+/// once, and the session waits for the last. Only what is held down at that moment is still released. No [`resume`](crate::Session::resume) is needed afterwards.
 #[derive(Debug)]
 pub struct DeviceHold {
     locked: File,
