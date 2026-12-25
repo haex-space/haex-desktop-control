@@ -141,3 +141,36 @@ fn only_a_clear_difference_near_the_place_counts() {
         "the screen has another size"
     );
 }
+
+fn pixels(area: Region) -> impl Iterator<Item = (u32, u32)> {
+    (area.y..area.y + area.height)
+        .flat_map(move |y| (area.x..area.x + area.width).map(move |x| (x, y)))
+}
+
+/// COSMIC paints it into the picture on some devices, and a second click at the same place failed.
+#[test]
+fn a_painted_pointer_is_no_change() {
+    let (place, tip) = (area(100, 100, 14, 14), area(150, 100, 14, 14));
+    let region = Some(area(50, 40, 300, 200));
+    let at = Position {
+        screen: SCREEN,
+        x: 100.0,
+        y: 100.0,
+    };
+    let empty = plain(400, 300);
+    let with = |frame: Frame, area| painted(frame, area).with_pointer(pixels(area));
+
+    let (before, _) = remember(&empty, region, None);
+    assert!(before.looks_the_same(at, &with(empty.clone(), place)));
+    assert!(!before.looks_the_same(at, &painted(empty.clone(), place)));
+    // It was there when the picture was made, and is gone now.
+    let (before, _) = remember(&with(empty.clone(), place), region, None);
+    assert!(before.looks_the_same(at, &empty));
+    // Beside it, a change counts as ever.
+    let changed = painted(with(empty.clone(), place), area(118, 90, 10, 10));
+    assert!(!before.looks_the_same(at, &changed));
+    // A pointer that hides nearly everything vouches for nothing.
+    let huge = with(empty.clone(), area(70, 70, 60, 60));
+    assert!(!before.looks_the_same(at, &huge));
+    assert!(before.looks_the_same(at, &with(empty, tip)));
+}

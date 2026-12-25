@@ -28,9 +28,10 @@ const BETWEEN: Duration = Duration::from_millis(20);
 const DRAG_MOVES: u32 = 10;
 /// A text goes in pieces of this many characters, with a pause after each, and a series has at most so many pieces.
 ///
-/// For every piece a desktop may send the window a new keyboard layout, as open files. A window that does not take them
-/// piles them up, and past the limit of the user (often 1024) every program that sends files fails, also the desktop's
-/// own. That happened on COSMIC with 1000 characters sent one by one. A stop comes at most one piece late.
+/// Typing can make a desktop pass open files between its programs. Where they come faster than they are taken they pile up,
+/// and past the limit of the user every program that passes files fails, also the desktop's own. On COSMIC 1.12, 1000
+/// characters sent one by one left nearly 4000 files waiting and brought the desktop down; in pieces it stays near 100.
+/// A stop comes at most one piece late.
 const PIECE: usize = 50;
 const BETWEEN_PIECES: Duration = Duration::from_millis(50);
 const MOST_PIECES: usize = 300;

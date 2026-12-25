@@ -303,7 +303,10 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
         return Err(format!("only {} of {} marks found", points.len(), MARKS.len()).into());
     }
     clicks(seen, &session, first.id, &points).await?;
-    others(seen, &session, first.id, &points).await?;
+    pointer_in_picture(seen, &session, screen, points[2]).await?;
+    // Only the last picture counts.
+    let last = picture(&session, screen).await?;
+    others(seen, &session, last.id, &points).await?;
     text(seen, &session).await?;
     let session = if stress {
         long_text(seen, &session).await?;
@@ -351,6 +354,33 @@ async fn clicks(
     println!(
         "100 clicks: {exact} on the mark, {wrong} not exactly once, {worst:.1} px off at most, {each:?} each"
     );
+    Ok(())
+}
+
+/// The pointer must not be in the picture: under it every place would look changed.
+async fn pointer_in_picture(
+    seen: &Shared,
+    session: &Session,
+    screen: usize,
+    mark: Point,
+) -> Result<(), Failure> {
+    let there = picture(session, screen).await?;
+    act(seen, session, &[Step::Move { to: mark }], Some(there.id)).await?;
+    for wait in [0, 50, 300] {
+        pause(wait).await;
+        let picture = picture(session, screen).await?;
+        let around = |at: u32| at - HALF / 2..at + HALF / 2;
+        let [_, red, green, blue] = MARKS[2].to_be_bytes();
+        let others = around(mark.y)
+            .flat_map(|y| around(mark.x).map(move |x| ((y * picture.width + x) * 4) as usize))
+            .filter(|start| {
+                let pixel = &picture.rgba[*start..start + 3];
+                let differs = |(is, wanted): (&u8, u8)| is.abs_diff(wanted) > 12;
+                pixel.iter().zip([red, green, blue]).any(differs)
+            })
+            .count();
+        println!("under the pointer, {wait} ms later: {others} of 400 pixels are not the window's");
+    }
     Ok(())
 }
 
@@ -417,6 +447,18 @@ async fn long_text(seen: &Shared, session: &Session) -> Result<(), Failure> {
         "1000 characters: {} arrived, in order: {}",
         got.len(),
         got == long
+    );
+    lock(seen).text.clear();
+    // The most a series may type.
+    let longest = "abcdefghij".repeat(1500);
+    let text = longest.clone();
+    act(seen, session, &[Step::Type { text }], None).await?;
+    pause(1000).await;
+    let got = lock(seen).text.clone();
+    println!(
+        "15000 characters: {} arrived, in order: {}",
+        got.len(),
+        got == longest
     );
     Ok(())
 }
@@ -510,6 +552,7 @@ async fn user(
                 }
             })
             .collect();
+        println!("blue {round}");
         let begun = Instant::now();
         let report = session.run(&circle, Some(picture.id)).await;
         let error = report.failed.map(|failed| failed.error.code());

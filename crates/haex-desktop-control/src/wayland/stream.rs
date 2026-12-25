@@ -1,5 +1,6 @@
 //! The shared screens as PipeWire streams: the last picture of each, and the pointer, which comes beside the pixels.
 
+use std::collections::VecDeque;
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -21,6 +22,11 @@ use super::watch::Watch;
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::types::{Position, ScreenId};
+
+/// How long the pixels may still show the pointer where it no longer is.
+const LAG: Duration = Duration::from_millis(150);
+/// Along one side, in pixels.
+const LARGEST_POINTER: u32 = 1024;
 
 /// All shared screens. Dropping it ends the thread that reads them.
 pub(super) struct Streams {
@@ -68,7 +74,65 @@ pub(super) struct Feed {
 #[derive(Default)]
 struct State {
     pixels: Option<Pixels>,
+    pointer: Pointer,
     failed: Option<Error>,
+}
+
+/// Where the pointer is and was a moment ago, the newest last, and its shape as the pixels around that place.
+#[derive(Default)]
+struct Pointer {
+    at: VecDeque<(Instant, (i32, i32))>,
+    shape: Vec<(i32, i32)>,
+}
+
+impl Pointer {
+    fn moved(&mut self, now: Instant, to: (i32, i32)) {
+        if self.at.back().is_some_and(|(_, at)| *at == to) {
+            return;
+        }
+        // Until this moment it was at the last place, so that one stays however old it is.
+        while self
+            .at
+            .get(1)
+            .is_some_and(|(since, _)| now.duration_since(*since) > LAG)
+        {
+            self.at.pop_front();
+        }
+        self.at.push_back((now, to));
+    }
+
+    fn pixels(&self, now: Instant) -> impl Iterator<Item = (u32, u32)> {
+        let left = self.at.iter().skip(1).map(|(since, _)| Some(*since));
+        // Each place with the time at which the pointer left it. It has not left the last one.
+        let places = self.at.iter().zip(left.chain([None]));
+        places
+            .filter(move |(_, left)| left.is_none_or(|left| now.duration_since(left) <= LAG))
+            .flat_map(|((_, at), _)| self.shape.iter().map(move |pixel| (at, pixel)))
+            .filter_map(|(at, pixel)| {
+                let x = at.0.checked_add(pixel.0)?;
+                let y = at.1.checked_add(pixel.1)?;
+                Some((x.try_into().ok()?, y.try_into().ok()?))
+            })
+    }
+}
+
+/// The pixels that are not transparent, and those beside them, around the point that clicks.
+fn shape(
+    alpha: impl Fn(i32, i32) -> u8,
+    (width, height): (i32, i32),
+    tip: (i32, i32),
+) -> Vec<(i32, i32)> {
+    let mut shape = Vec::new();
+    for y in -1..=height {
+        for x in -1..=width {
+            let near = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y)));
+            let inside = |(x, y): &(i32, i32)| (0..width).contains(x) && (0..height).contains(y);
+            if near.filter(inside).any(|(x, y)| alpha(x, y) > 0) {
+                shape.push((x - tip.0, y - tip.1));
+            }
+        }
+    }
+    shape
 }
 
 /// As the system sent them, because most of them nobody asks for.
@@ -133,7 +197,8 @@ impl Feed {
             // Often not set at all.
             pixel[3] = 255;
         }
-        Frame::new(pixels.width, pixels.height, rgba)
+        let frame = Frame::new(pixels.width, pixels.height, rgba)?;
+        Ok(frame.with_pointer(state.pointer.pixels(Instant::now())))
     }
 
     /// Copies the pixels without the gaps the system leaves at the end of a row.
@@ -283,12 +348,37 @@ impl Reader {
                 y: f64::from(pointer.position().y),
             };
             self.watch.pointer_at(Instant::now(), at);
+            let mut state = self.feed.state();
+            let place = (pointer.position().x, pointer.position().y);
+            state.pointer.moved(Instant::now(), place);
+            // It comes only when it has changed.
+            if let Some(shape) = read_shape(pointer) {
+                state.pointer.shape = shape;
+            }
         }
         buffer.datas_mut().first().is_some_and(|data| {
             let chunk = data.chunk();
             chunk.size() > 0 && !chunk.flags().contains(ChunkFlags::CORRUPTED)
         })
     }
+}
+
+fn read_shape(pointer: &MetaCursor) -> Option<Vec<(i32, i32)>> {
+    let bitmap = pointer.bitmap()?;
+    let alpha = match bitmap.format() {
+        VideoFormat::BGRA | VideoFormat::RGBA => 3,
+        VideoFormat::ARGB | VideoFormat::ABGR => 0,
+        _ => return None,
+    };
+    let (width, height) = (bitmap.size().width, bitmap.size().height);
+    let stride = usize::try_from(bitmap.stride()).ok()?;
+    if width > LARGEST_POINTER || height > LARGEST_POINTER || stride < width as usize * 4 {
+        return None;
+    }
+    let bytes = bitmap.bitmap_data()?;
+    let alpha = |x: i32, y: i32| bytes[y as usize * stride + x as usize * 4 + alpha];
+    let tip = (pointer.hotspot().x, pointer.hotspot().y);
+    Some(shape(alpha, (width as i32, height as i32), tip))
 }
 
 fn bytes(object: Object) -> Result<Vec<u8>, Error> {
@@ -325,7 +415,7 @@ fn room_for_pointer() -> Object {
     let sizes = ChoiceEnum::Range {
         default: room(64),
         min: room(1),
-        max: room(1024),
+        max: room(LARGEST_POINTER as usize),
     };
     let sizes = Value::Choice(ChoiceValue::Int(Choice(ChoiceFlags::empty(), sizes)));
     Object {
@@ -335,5 +425,45 @@ fn room_for_pointer() -> Object {
             Property::new(SPA_PARAM_META_type, Value::Id(Id(MetaCursor::META_TYPE))),
             Property::new(SPA_PARAM_META_size, sizes),
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pointer_covers_its_pixels_and_those_beside_them() {
+        // One visible pixel, at the lower right of a bitmap of 3 x 3, of which the middle clicks.
+        let alpha = |x, y| if (x, y) == (2, 2) { 255 } else { 0 };
+        let shape = shape(alpha, (3, 3), (1, 1));
+        let all: Vec<_> = (0..=2).flat_map(|y| (0..=2).map(move |x| (x, y))).collect();
+        assert_eq!(shape, all);
+        let mut pointer = Pointer {
+            shape,
+            ..Pointer::default()
+        };
+        let begun = Instant::now();
+        pointer.moved(begun, (-1, 5));
+        let on_screen: Vec<_> = pointer.pixels(begun).collect();
+        assert_eq!(on_screen, [(0, 5), (1, 5), (0, 6), (1, 6), (0, 7), (1, 7)]);
+    }
+
+    #[test]
+    fn the_place_the_pointer_just_left_counts_for_a_moment() {
+        let mut pointer = Pointer {
+            shape: vec![(0, 0)],
+            ..Pointer::default()
+        };
+        let begun = Instant::now();
+        let after = |millis| begun + Duration::from_millis(millis);
+        pointer.moved(begun, (1, 1));
+        // It stood there for long and left just now.
+        pointer.moved(after(5000), (2, 2));
+        pointer.moved(after(5010), (3, 3));
+        let covers = |millis| pointer.pixels(after(millis)).collect::<Vec<_>>();
+        assert_eq!(covers(5100), [(1, 1), (2, 2), (3, 3)]);
+        assert_eq!(covers(5155), [(2, 2), (3, 3)]);
+        assert_eq!(covers(9000), [(3, 3)]);
     }
 }

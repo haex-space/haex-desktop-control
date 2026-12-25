@@ -44,8 +44,7 @@ when the test says so.
 - **The value of a password field is never handed out**, provided the system marks the field as one.
 - **No picture and no typed text is written** to a disk or a log. `Debug` shows sizes only.
 
-What it does not guarantee: many long series in a row, typed into a window that hangs, can still pile up on some desktops. Look
-whether a text arrived before you send the next. And a program in a sandbox with a runtime directory of its own does not see the sessions of others.
+What it does not guarantee: a program in a sandbox with a runtime directory of its own does not see the sessions of others.
 
 ## License
 

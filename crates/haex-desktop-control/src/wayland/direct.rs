@@ -1,7 +1,7 @@
 //! The direct way for input, which the portal opens: one connection, in which everything keeps its order.
 //!
 //! The portal's single calls are not used. COSMIC works on them at the same time, so that keys overtake each other; it only
-//! taps every key, so that no shortcut can be held; and for every character it sends the window two open files.
+//! taps every key, so that no shortcut can be held; and every character leaves open files waiting in the portal.
 
 use std::collections::HashMap;
 use std::fs::File;
