@@ -32,7 +32,8 @@ pub(super) struct Allowed {
 }
 
 struct Order {
-    input: Input,
+    /// None only asks to be told when its turn has come.
+    input: Option<Input>,
     /// Where a movement goes, in the pixels of its screen.
     to: Option<Position>,
     taken: oneshot::Sender<Result<(), Error>>,
@@ -98,15 +99,20 @@ impl Portal {
 
     /// Returns when the system has taken the input. Given up before its turn, only a release still goes out.
     pub(super) async fn send(&self, input: Input) -> Result<(), Error> {
-        self.order(input, None).await
+        self.order(Some(input), None).await
+    }
+
+    /// Returns when every input before it was taken, also those nobody waits for.
+    pub(super) async fn settled(&self) -> Result<(), Error> {
+        self.order(None, None).await
     }
 
     /// The same for a movement, which is noted as the agent's.
     pub(super) async fn send_movement(&self, input: Input, to: Position) -> Result<(), Error> {
-        self.order(input, Some(to)).await
+        self.order(Some(input), Some(to)).await
     }
 
-    async fn order(&self, input: Input, to: Option<Position>) -> Result<(), Error> {
+    async fn order(&self, input: Option<Input>, to: Option<Position>) -> Result<(), Error> {
         let ended = || Error::system("the system ended the access");
         let (taken, answer) = oneshot::channel();
         let order = Order { input, to, taken };
@@ -313,6 +319,10 @@ async fn serve(
                 let Some(Order { input, to, taken }) = input else {
                     return Ok(());
                 };
+                let Some(input) = input else {
+                    let _ = taken.send(Ok(()));
+                    continue;
+                };
                 // Nobody waits for it any more, for example after a stop. What is down must still come up.
                 if taken.is_closed() && !input.releases() {
                     continue;
@@ -430,7 +440,7 @@ mod tests {
     async fn what_nobody_waits_for_is_not_sent_but_a_release_is() {
         let (mut direct, got) = connect(System::default()).await;
         let (inputs, received) = mpsc::unbounded_channel();
-        let order = |input| {
+        let order = |input: Option<Input>| {
             let (taken, answer) = oneshot::channel();
             let sent = inputs.send(Order {
                 input,
@@ -440,13 +450,13 @@ mod tests {
             assert!(sent.is_ok());
             answer
         };
-        let pressed = order(Input::Key(Key::Control, Press::Down));
-        drop(order(Input::Text("given up".into())));
-        drop(order(Input::Key(Key::Control, Press::Up)));
+        let pressed = order(Some(Input::Key(Key::Control, Press::Down)));
+        drop(order(Some(Input::Text("given up".into()))));
+        drop(order(Some(Input::Key(Key::Control, Press::Up))));
         // This press never went out, so there is nothing to release either.
-        drop(order(Input::Key(Key::Escape, Press::Down)));
-        let released = order(Input::Key(Key::Escape, Press::Up));
-        let last = order(Input::Text("last".into()));
+        drop(order(Some(Input::Key(Key::Escape, Press::Down))));
+        let released = order(Some(Input::Key(Key::Escape, Press::Up)));
+        let last = order(Some(Input::Text("last".into())));
         drop(inputs);
         let watch = Watch::default();
         let served = serve(&mut direct, received, &watch);
@@ -462,5 +472,39 @@ mod tests {
             Got::Text("last".into()),
         ];
         assert_eq!(got, expected);
+    }
+
+    #[tokio::test]
+    async fn settled_comes_after_an_input_nobody_waits_for() {
+        let (mut direct, got) = connect(System::default()).await;
+        let (inputs, received) = mpsc::unbounded_channel();
+        let (portal, _gone) = {
+            let (alive, gone) = oneshot::channel();
+            let portal = Portal {
+                inputs,
+                _alive: alive,
+            };
+            (portal, gone)
+        };
+        let watch = Watch::default();
+        let caller = async {
+            let mut input = std::pin::pin!(portal.send(Input::Text("on its way".into())));
+            // It is given up when the other side has begun with it, but not answered.
+            let begun = futures_util::poll!(input.as_mut());
+            assert!(begun.is_pending());
+            tokio::task::yield_now().await;
+            portal.settled().await.expect("the connection");
+            got.try_recv().expect("the text is there");
+        };
+        let served = serve(&mut direct, received, &watch);
+        let both = async {
+            tokio::select! {
+                biased;
+                () = caller => {}
+                ended = served => panic!("{ended:?}"),
+            }
+        };
+        let both = tokio::time::timeout(Duration::from_secs(5), both).await;
+        both.expect("an end");
     }
 }

@@ -325,6 +325,21 @@ async fn the_pause_after_a_text_outlives_its_series() {
     assert_eq!(desk.screen.inputs().len(), 2);
 }
 
+/// Else others would be told that nothing comes any more, and then the text would come.
+#[tokio::test(start_paused = true)]
+async fn an_access_with_something_still_on_its_way_is_given_up() {
+    let mut desk = desk();
+    desk.hands.release_all().await;
+    assert!(desk.control.has_screen());
+    desk.screen.hang(true);
+    let text = [typed("x")];
+    let series = desk.hands.run(&text, None);
+    let given_up = tokio::time::timeout(Duration::from_millis(1), series).await;
+    assert!(given_up.is_err());
+    desk.hands.release_all().await;
+    assert!(!desk.control.has_screen());
+}
+
 /// Many short texts are as bad as a long one.
 #[tokio::test(start_paused = true)]
 async fn too_much_text_is_refused_before_anything_is_written() {

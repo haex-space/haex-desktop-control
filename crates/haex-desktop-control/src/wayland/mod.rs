@@ -189,6 +189,10 @@ impl Screen for Access {
         Err(no_elements())
     }
 
+    async fn settled(&mut self) -> Result<(), Error> {
+        self.portal.settled().await
+    }
+
     async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
         programs::open(name, may_start).await
     }

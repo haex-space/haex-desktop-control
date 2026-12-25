@@ -51,8 +51,8 @@ when the test says so.
 What it does not guarantee:
 
 - A program in a sandbox with a runtime directory of its own does not see the sessions of others.
-- Wayland does not tell who moved the pointer, only where it is. A movement of the user that ends within 3 pixels of where the
-  agent sent the pointer in the last half second is taken for the agent's. The next one beyond that is noticed.
+- Wayland does not tell who moved the pointer, only where it is. A movement of the user is not noticed where it ends at most 3
+  pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
 
 ## License
 

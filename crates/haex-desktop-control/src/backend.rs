@@ -76,6 +76,9 @@ pub trait Screen: Send {
     /// Gives an element a text by its own interface.
     async fn set_element_text(&mut self, element: ElementId, text: &str) -> Result<(), Error>;
 
+    /// Returns when nothing that was sent is on its way any more, also of calls that were given up.
+    async fn settled(&mut self) -> Result<(), Error>;
+
     /// Opens the one program with this name. Finding it may take a while, so `may_start` is asked right before it starts.
     async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error>;
 }

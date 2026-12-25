@@ -291,10 +291,10 @@ fn work(
     let mut hands = Hands::new(screen, control.clone(), hold);
     runtime.block_on(serve(&mut hands, commands, &control, options.patience));
     runtime.block_on(hands.release_all());
-    control.free_device();
     // The next session types into the same desktop.
     runtime.block_on(hands.text_settled());
     let screen = control.has_screen().then(|| hands.into_screen());
+    control.free_device();
     let _ = give_back.send(screen);
 }
 

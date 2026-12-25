@@ -534,6 +534,11 @@ impl Screen for StandIn {
         Ok(())
     }
 
+    async fn settled(&mut self) -> Result<(), Error> {
+        self.answer().await;
+        Ok(())
+    }
+
     async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
         self.answer().await;
         let meanwhile = self.world().while_searching.take();

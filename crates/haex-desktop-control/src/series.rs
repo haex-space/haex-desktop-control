@@ -23,6 +23,8 @@ const MOVES: u32 = 3;
 const ARRIVAL: Duration = Duration::from_millis(100);
 /// How long the system may take to release one key before it is given up.
 const RELEASE: Duration = Duration::from_millis(200);
+/// How long the system may take for what is still on its way when a series ends.
+const SETTLED: Duration = Duration::from_secs(1);
 /// Between two clicks of a double click, two movements of a drag, and two presses of keys.
 const BETWEEN: Duration = Duration::from_millis(20);
 const DRAG_MOVES: u32 = 10;
@@ -122,6 +124,8 @@ pub(crate) struct Hands {
     held: Vec<Held>,
     /// When the next piece of text may follow.
     text_from: Option<tokio::time::Instant>,
+    /// A piece of text was sent and not answered.
+    typing: bool,
     last: Option<Remembered>,
 }
 
@@ -134,6 +138,7 @@ impl Hands {
             hold,
             held: Vec::new(),
             text_from: None,
+            typing: false,
             last: None,
         }
     }
@@ -270,8 +275,8 @@ impl Hands {
                             // An earlier series may have been given up in its pause.
                             self.text_settled().await;
                             self.may_act().await?;
-                            // Noted first: if the call is given up halfway, it may have been typed all the same.
-                            self.text_typed();
+                            // Noted first: if the call is given up halfway, it may be typed all the same.
+                            self.typing = true;
                             self.screen.type_text(&text).await?;
                             self.text_typed();
                             self.text_settled().await;
@@ -428,6 +433,7 @@ impl Hands {
     }
 
     fn text_typed(&mut self) {
+        self.typing = false;
         self.text_from = Some(tokio::time::Instant::now() + AFTER_TEXT);
     }
 
@@ -461,21 +467,35 @@ impl Hands {
         }
     }
 
-    /// Asks nobody whether it may: releasing is always right. What cannot be released goes with the access itself, so the
-    /// session ends then and the access is not used again.
+    /// Asks nobody whether it may: releasing is always right. After it nothing is on its way to the system any more. What
+    /// cannot be released or never arrives goes with the access itself, so the session ends then and the access is not used
+    /// again.
     pub(crate) async fn release_all(&mut self) {
         while let Some(what) = self.held.pop() {
-            let error = match tokio::time::timeout(RELEASE, self.send(what, Press::Up)).await {
-                Ok(Ok(())) => continue,
-                Ok(Err(error)) => error,
-                Err(_) => Error::system("no answer"),
-            };
-            tracing::warn!(%error, "something held could not be released, the access is given up");
-            self.held.clear();
-            self.control.lose_screen();
-            self.control.leave_unreleased();
-            self.control.stop();
+            let released = tokio::time::timeout(RELEASE, self.send(what, Press::Up)).await;
+            if let Err(error) = released.unwrap_or_else(|_| Err(Error::system("no answer"))) {
+                return self.give_up(&error);
+            }
         }
+        if !self.control.has_screen() {
+            // The way to the system is gone, and with it what was still on it.
+            return;
+        }
+        let settled = tokio::time::timeout(SETTLED, self.screen.settled()).await;
+        if let Err(error) = settled.unwrap_or_else(|_| Err(Error::system("no answer"))) {
+            return self.give_up(&error);
+        }
+        if self.typing {
+            self.text_typed();
+        }
+    }
+
+    fn give_up(&mut self, error: &Error) {
+        tracing::warn!(%error, "something held or sent did not get through, the access is given up");
+        self.held.clear();
+        self.control.lose_screen();
+        self.control.leave_unreleased();
+        self.control.stop();
     }
 }
 
