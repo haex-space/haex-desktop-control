@@ -1,6 +1,14 @@
 # A machine with COSMIC, to try input on a desktop that may break. It shares nothing with the host and has no way out.
 #
 # nix build --impure --file vm/cosmic.nix --argstr check <device_check> --argstr key <public ssh key>
+#
+# result/bin/run-nixos-vm starts it. Its screen is at 127.0.0.1:5926 for a VNC program, without a password: whoever uses
+# this computer can get in, so nothing private belongs into the machine. Once the desktop is there:
+#
+# ssh -p 22126 tester@127.0.0.1
+# systemd-run --user --pty --setenv=LD_LIBRARY_PATH="$LD_LIBRARY_PATH" device_check --stress-in-a-virtual-machine
+#
+# The desktop then asks for the access: choose the screen in the VNC program and allow it.
 { check, key }:
 let
   nixpkgs = (builtins.getFlake (toString ../.)).inputs.nixpkgs;
@@ -66,7 +74,7 @@ let
               }
             ];
             qemu.options = [
-              "-display none"
+              "-vnc 127.0.0.1:26"
               "-device usb-ehci"
               "-qmp unix:qmp.sock,server=on,wait=off"
             ];
