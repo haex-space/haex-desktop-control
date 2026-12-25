@@ -1,5 +1,6 @@
 //! Windows: it asks nobody, tells of every movement who made it, and takes input in its order.
 
+mod elements;
 mod keys;
 mod programs;
 mod sys;
@@ -14,6 +15,7 @@ use crate::types::{
     Abilities, AccessOptions, Button, Element, ElementId, Key, Position, ScreenId, ScreenInfo,
     WindowId,
 };
+use elements::Elements;
 use keys::With;
 use sys::{Monitor, Mouse, Stroke};
 use watch::Watcher;
@@ -22,8 +24,8 @@ pub(crate) struct Windows;
 
 const ABILITIES: Abilities = Abilities {
     picture: true,
-    elements: false,
-    element_positions: false,
+    elements: true,
+    element_positions: true,
     pointer: true,
     keyboard: true,
     open_program: true,
@@ -47,8 +49,10 @@ impl Backend for Windows {
             });
         }
         let monitors = sys::monitors()?;
+        let watcher = Watcher::start()?;
         Ok(Box::new(Access {
-            watcher: Watcher::start()?,
+            elements: Elements::start(watcher.watch.clone())?,
+            watcher,
             monitors,
             down: Vec::new(),
         }))
@@ -57,6 +61,7 @@ impl Backend for Windows {
 
 struct Access {
     watcher: Watcher,
+    elements: Elements,
     monitors: Vec<Monitor>,
     /// The keys that are down, each with the stroke that pressed it.
     down: Vec<(Key, Stroke)>,
@@ -73,6 +78,23 @@ impl Access {
         now.into_iter()
             .find(|monitor| monitor.name == known.name)
             .ok_or_else(|| Error::system("the screen is no longer there"))
+    }
+
+    /// Where a point of the whole desktop is on its screen, by the screens as they are now.
+    fn position(&self, now: &[Monitor], (x, y): (i32, i32)) -> Option<Position> {
+        now.iter().find_map(|monitor| {
+            let screen = self
+                .monitors
+                .iter()
+                .position(|one| one.name == monitor.name)?;
+            let (left, top) = (x - monitor.x, y - monitor.y);
+            let inside = |at: i32, size: u32| at >= 0 && at.cast_unsigned() < size;
+            (inside(left, monitor.width) && inside(top, monitor.height)).then(|| Position {
+                screen: ScreenId(screen as u32),
+                x: f64::from(left),
+                y: f64::from(top),
+            })
+        })
     }
 
     fn with(&self) -> With {
@@ -115,8 +137,14 @@ impl Screen for Access {
         Frame::new(monitor.width, monitor.height, sys::pixels(&monitor)?)
     }
 
-    async fn elements(&mut self, _window: Option<WindowId>) -> Result<Vec<Element>, Error> {
-        Err(no_elements())
+    async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error> {
+        let listed = self.elements.list(window).await?;
+        let now = sys::monitors()?;
+        let placed = listed.into_iter().map(|(element, middle)| Element {
+            position: middle.and_then(|at| self.position(&now, at)),
+            ..element
+        });
+        Ok(placed.collect())
     }
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
@@ -130,23 +158,10 @@ impl Screen for Access {
     }
 
     async fn pointer(&mut self) -> Result<Option<Position>, Error> {
-        let Some((x, y)) = self.watcher.watch.pointer() else {
+        let Some(at) = self.watcher.watch.pointer() else {
             return Ok(None);
         };
-        let now = sys::monitors()?;
-        Ok(now.iter().find_map(|monitor| {
-            let screen = self
-                .monitors
-                .iter()
-                .position(|one| one.name == monitor.name)?;
-            let (left, top) = (x - monitor.x, y - monitor.y);
-            let inside = |at: i32, size: u32| at >= 0 && at.cast_unsigned() < size;
-            (inside(left, monitor.width) && inside(top, monitor.height)).then(|| Position {
-                screen: ScreenId(screen as u32),
-                x: f64::from(left),
-                y: f64::from(top),
-            })
-        }))
+        Ok(self.position(&sys::monitors()?, at))
     }
 
     async fn button(&mut self, button: Button, press: Press) -> Result<(), Error> {
@@ -187,17 +202,17 @@ impl Screen for Access {
         Ok(())
     }
 
-    async fn press_element(&mut self, _element: ElementId) -> Result<(), Error> {
-        Err(no_elements())
+    async fn press_element(&mut self, element: ElementId) -> Result<(), Error> {
+        self.elements.press(element).await
     }
 
-    async fn set_element_text(&mut self, _element: ElementId, _text: &str) -> Result<(), Error> {
-        Err(no_elements())
+    async fn set_element_text(&mut self, element: ElementId, text: &str) -> Result<(), Error> {
+        self.elements.set_text(element, text).await
     }
 
     async fn settled(&mut self) -> Result<(), Error> {
-        // Windows takes every input before the call for it returns.
-        Ok(())
+        // Windows takes every input before the call for it returns, but an element may still be pressed.
+        self.elements.settled().await
     }
 
     async fn open_program(&mut self, name: &str, may_start: MayStart) -> Result<(), Error> {
@@ -211,11 +226,5 @@ fn released(press: Press) -> Result<(), Error> {
     match press {
         Press::Down => Ok(()),
         Press::Up => sys::reaches_front(),
-    }
-}
-
-fn no_elements() -> Error {
-    Error::Unsupported {
-        reason: "elements cannot be listed yet".into(),
     }
 }

@@ -3,8 +3,8 @@
 Lets a program see the screen and operate pointer and keyboard, with a stop that works. It knows no model, no provider and no
 approvals: those are the business of the program that uses it.
 
-**State**: the rules, a stand-in for tests, Linux with Wayland and Windows. Elements cannot be listed yet. On every other system
-`system()` answers `Unsupported`.
+**State**: the rules, a stand-in for tests, Linux with Wayland and Windows. The elements of windows, such as buttons
+and fields, can be listed and operated on Windows only. On every other system `system()` answers `Unsupported`.
 
 - **Linux** was tried on COSMIC only. It needs a portal that opens the direct way for input (`ConnectToEIS`) and tells where the
   pointer is, and `login1`, which tells when the screen is locked. Without `ei_text` there is no keyboard.
@@ -59,6 +59,13 @@ What it does not guarantee:
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
 - Windows lets nobody operate a program with higher rights, for example one started as administrator. Such a step fails and says
   so, and while such a window is in front, so does every other one.
+- What a program tells of its elements is its own word. A program may list none, take a press and do nothing, or give a password
+  field that it does not mark as one.
+- A list leaves out what is scrolled away and ends after 3000 elements or 5 seconds. A program that does not answer holds a call
+  up for 10 seconds at most, and a stop ends the wait at once.
+- Windows presses a few elements, above all entries of older lists, by clicking with the mouse. That is held back, because it
+  would skip the checks of a click, and the step fails and says so. For this, clicks and movements that other programs make are
+  held back for up to a second while an element is pressed, also those of a program for remote control.
 - On Windows a program may open behind the others when the system does not let it come to the front. Look before you go on.
 
 ## License

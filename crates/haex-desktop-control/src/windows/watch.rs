@@ -9,6 +9,10 @@ use super::sys;
 use crate::ends::Ends;
 use crate::error::Error;
 
+/// While an element is operated, and no longer than this, the mouse of other programs is held back.
+const OPERATED: Duration = Duration::from_secs(1);
+/// What an element does with the mouse comes this much later at most.
+const LATE: Duration = Duration::from_millis(100);
 /// A hand on the desk moves the mouse a little without meaning to, in pixels.
 const TOLERANCE: i32 = 3;
 /// How long the pointer may be elsewhere than the last report said before that counts as a movement of the user.
@@ -30,6 +34,27 @@ struct State {
     rest: Option<(i32, i32)>,
     /// Since when it is elsewhere without a report.
     elsewhere: Option<Instant>,
+    /// Until when the mouse of other programs is held back.
+    operated: Option<Instant>,
+    /// Whether it was.
+    held_back: bool,
+}
+
+/// An element is being operated. Windows presses some of them by moving the pointer there and clicking, whatever is there by
+/// then: that must not happen without the checks of a click.
+pub(super) struct Operating(Arc<Watch>);
+
+impl Operating {
+    /// Whether the mouse was held back, so that the element may have done only a part or nothing.
+    pub(super) fn wanted_mouse(&self) -> bool {
+        self.0.state().held_back
+    }
+}
+
+impl Drop for Operating {
+    fn drop(&mut self) {
+        self.0.state().operated = Some(Instant::now() + LATE);
+    }
 }
 
 fn near(one: (i32, i32), other: (i32, i32)) -> bool {
@@ -70,6 +95,23 @@ impl Watch {
         self.state().arrived
     }
 
+    /// Before an element is operated by its own interface.
+    pub(super) fn operating(self: &Arc<Self>) -> Operating {
+        let mut state = self.state();
+        state.operated = Some(Instant::now() + OPERATED);
+        state.held_back = false;
+        drop(state);
+        Operating(self.clone())
+    }
+
+    /// The system tells of something another program does with the mouse. True if that must not happen now.
+    pub(super) fn holds_back(&self) -> bool {
+        let mut state = self.state();
+        let now = state.operated.is_some_and(|end| Instant::now() < end);
+        state.held_back |= now;
+        now
+    }
+
     /// The system tells of a movement and whether this library made it.
     pub(super) fn moved(&self, to: (i32, i32), own: bool) {
         let users = {
@@ -105,6 +147,8 @@ impl Watch {
                 *state = State {
                     arrived: Some(at),
                     rest: Some(at),
+                    operated: state.operated,
+                    held_back: state.held_back,
                     ..State::default()
                 };
                 return true;
@@ -119,6 +163,8 @@ impl Watch {
             if users {
                 *state = State {
                     rest: Some(at),
+                    operated: state.operated,
+                    held_back: state.held_back,
                     ..State::default()
                 };
             }
@@ -207,6 +253,21 @@ mod tests {
         );
         let slowly = |watch: &Watch| (1..6).for_each(|x| watch.moved((100 + x, 100), false));
         assert!(after(slowly));
+    }
+
+    #[test]
+    fn the_mouse_of_programs_is_held_back_while_an_element_is_operated() {
+        let watch = Arc::new(Watch::default());
+        assert!(!watch.holds_back());
+        let operating = watch.operating();
+        assert!(!operating.wanted_mouse());
+        assert!(watch.holds_back());
+        assert!(operating.wanted_mouse());
+        drop(operating);
+        assert!(watch.holds_back(), "it may come late");
+        std::thread::sleep(LATE);
+        assert!(!watch.holds_back());
+        assert!(!watch.operating().wanted_mouse(), "that was the one before");
     }
 
     #[test]
