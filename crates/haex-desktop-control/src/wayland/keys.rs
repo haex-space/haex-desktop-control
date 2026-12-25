@@ -18,6 +18,16 @@ pub(super) struct KeyTable {
     layouts: u32,
 }
 
+/// What is down already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum With {
+    Nothing,
+    Shift,
+    /// Control, alt or super. The key may then come from another layout, the first that has it: a keyboard with Cyrillic
+    /// letters has no S, but programs take the key that carries it in the user's other layout.
+    Shortcut,
+}
+
 impl KeyTable {
     /// Reads a keyboard as the system describes it, with a zero at the end.
     pub(super) fn parse(text: &[u8]) -> Result<Self, Error> {
@@ -46,12 +56,11 @@ impl KeyTable {
         })
     }
 
-    /// The key in this layout. For a shortcut also in another one, the first that has it: a keyboard with Cyrillic letters
-    /// has no S, but programs take the key that carries it in the user's other layout.
-    pub(super) fn find(&self, what: Key, layout: u32, shortcut: bool) -> Result<u32, Error> {
-        // In a shortcut, S is the key with the S on it.
+    /// The key in this layout.
+    pub(super) fn find(&self, what: Key, layout: u32, with: With) -> Result<u32, Error> {
+        // Together with others, S is the key with the S on it. Alone it would write an s.
         let what = match what {
-            Key::Character(character) => {
+            Key::Character(character) if with != With::Nothing => {
                 let mut small = character.to_lowercase();
                 Key::Character(
                     small
@@ -64,7 +73,11 @@ impl KeyTable {
         };
         let symbol = symbol(what)?;
         let find = |layout| self.keys.get(&(layout, symbol)).copied();
-        let other = || (0..self.layouts).filter(|_| shortcut).find_map(find);
+        let other = || {
+            (0..self.layouts)
+                .filter(|_| with == With::Shortcut)
+                .find_map(find)
+        };
         find(layout).or_else(other).ok_or_else(|| Error::InvalidStep {
             what: format!(
                 "the user's keyboard has no key of its own for {what:?}: type it as text, or name the keys that write it"
@@ -144,11 +157,11 @@ xkb_keymap {
         for (key, layout, expected) in [
             (Key::Character('y'), 0, 21),
             (Key::Character('y'), 1, 44),
-            (Key::Character('S'), 0, 31),
+            (Key::Character('s'), 0, 31),
             (Key::Escape, 1, 1),
             (Key::Control, 0, 29),
         ] {
-            let found = keys.find(key, layout, false);
+            let found = keys.find(key, layout, With::Nothing);
             assert_eq!(found, Ok(expected), "{key:?} {layout}");
         }
     }
@@ -157,8 +170,23 @@ xkb_keymap {
     fn only_a_shortcut_takes_a_key_from_another_layout() {
         let keys = KeyTable::parse(KEYBOARD.as_bytes()).unwrap();
         let q = Key::Character('q');
-        assert!(keys.find(q, 1, false).is_err(), "it would write я");
-        assert_eq!(keys.find(q, 1, true), Ok(16));
+        for with in [With::Nothing, With::Shift] {
+            assert!(keys.find(q, 1, with).is_err(), "it would write я");
+        }
+        assert_eq!(keys.find(q, 1, With::Shortcut), Ok(16));
+    }
+
+    #[test]
+    fn a_capital_letter_needs_another_key() {
+        let keys = KeyTable::parse(KEYBOARD.as_bytes()).unwrap();
+        let capital = Key::Character('S');
+        assert!(
+            keys.find(capital, 0, With::Nothing).is_err(),
+            "it would write s"
+        );
+        for with in [With::Shift, With::Shortcut] {
+            assert_eq!(keys.find(capital, 0, with), Ok(31));
+        }
     }
 
     #[test]
@@ -170,7 +198,7 @@ xkb_keymap {
             Key::Character('\u{0}'),
             Key::Function(12),
         ] {
-            let found = keys.find(key, 0, true);
+            let found = keys.find(key, 0, With::Shortcut);
             assert!(
                 matches!(found, Err(Error::InvalidStep { .. })),
                 "{key:?}: {found:?}"

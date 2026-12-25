@@ -297,15 +297,43 @@ async fn what_the_system_let_go_of_is_said_once_and_not_released_again() {
     let (mut direct, got) = connect(system).await;
     let control = |press| Input::Key(Key::Control, press);
     send(&mut direct, control(Press::Down)).await.unwrap();
-    // By the answer to this one, the pause has arrived.
-    send(&mut direct, Input::Text("x".into())).await.unwrap();
+    paused(&mut direct).await;
     assert!(send(&mut direct, control(Press::Up)).await.is_err());
     assert_eq!(send(&mut direct, control(Press::Up)).await, Ok(()));
     assert_eq!(send(&mut direct, control(Press::Down)).await, Ok(()));
-    let expected = [
-        Got::Key(29, true),
-        Got::Text("x".into()),
-        Got::Key(29, true),
-    ];
+    let expected = [Got::Key(29, true), Got::Key(29, true)];
     assert_eq!(got.try_iter().collect::<Vec<_>>(), expected);
+}
+
+/// Without its control, the shortcut would write an s.
+#[tokio::test]
+async fn nothing_follows_on_what_the_system_let_go_of() {
+    let system = System {
+        pause_after: 1,
+        ..System::default()
+    };
+    let (mut direct, got) = connect(system).await;
+    let control = |press| Input::Key(Key::Control, press);
+    let letter = |press| Input::Key(Key::Character('s'), press);
+    send(&mut direct, control(Press::Down)).await.unwrap();
+    paused(&mut direct).await;
+    assert!(send(&mut direct, letter(Press::Down)).await.is_err());
+    // What the session does then does not count as a failure of its own.
+    for release in [letter(Press::Up), control(Press::Up)] {
+        assert_eq!(send(&mut direct, release).await, Ok(()));
+    }
+    assert_eq!(got.try_iter().collect::<Vec<_>>(), [Got::Key(29, true)]);
+}
+
+/// Waits until the system has paused the keyboard and started it again.
+async fn paused(direct: &mut Direct) {
+    let lost = async {
+        while direct.down.iter().all(|down| down.device.is_some())
+            || !direct.offers::<ei::Keyboard>()
+        {
+            direct.next().await.unwrap();
+        }
+    };
+    let lost = tokio::time::timeout(Duration::from_secs(5), lost).await;
+    lost.expect("the pause");
 }

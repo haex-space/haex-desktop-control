@@ -52,7 +52,7 @@ impl OwnMovement {
     }
 }
 
-fn near(one: Position, other: Position) -> bool {
+pub(crate) fn near(one: Position, other: Position) -> bool {
     one.screen == other.screen
         && (one.x - other.x).abs() <= TOLERANCE
         && (one.y - other.y).abs() <= TOLERANCE

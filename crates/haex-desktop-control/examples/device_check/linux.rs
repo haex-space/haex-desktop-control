@@ -50,6 +50,14 @@ struct Seen {
 }
 
 impl Seen {
+    /// From now on this session stops with the focus, and at once if it is gone already.
+    fn guard(&mut self, session: &Session) {
+        self.stopper = Some(session.stopper());
+        if !self.focused {
+            self.stop();
+        }
+    }
+
     fn stop(&self) {
         if let Some(stopper) = &self.stopper {
             stopper.stop();
@@ -295,15 +303,18 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
     let access = backend.access(AccessOptions::default()).await?;
     println!("restore token: {}", access.restore_token().is_some());
     let session = Session::start(access, SessionOptions::default()).await?;
-    lock(seen).stopper = Some(session.stopper());
     println!("screens: {:?}", session.screens());
+    // The window gets the focus back from the system's dialog.
     pause(700).await;
+    lock(seen).guard(&session);
 
     let mut shown = None;
     for screen in 0..session.screens().len() {
         let picture = picture(&session, screen).await?;
         if find(&picture, MARKS[0]).is_some() {
             shown = Some((screen, picture));
+            // Only the last picture counts.
+            break;
         }
     }
     let (screen, first) = shown.ok_or("the window is on none of the shared screens")?;
@@ -502,7 +513,7 @@ async fn stops(seen: &Shared, mut session: Session) -> Result<Session, Failure> 
         }));
         let access = session.end().await.ok_or("the access did not come back")?;
         session = Session::start(access, SessionOptions::default()).await?;
-        lock(seen).stopper = Some(session.stopper());
+        lock(seen).guard(&session);
     }
     late.sort();
     println!(

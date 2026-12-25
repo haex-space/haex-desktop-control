@@ -31,7 +31,7 @@ pub trait Screen: Send {
     /// What works with this access.
     fn abilities(&self) -> Abilities;
 
-    /// The screens, the main one first.
+    /// The screens, the main one first, as far as the system tells which that is.
     fn screens(&self) -> Vec<ScreenInfo>;
 
     /// A token with which the next access need not ask the user, where the system gives one.

@@ -10,8 +10,8 @@ use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOpt
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::zbus;
-use futures_util::StreamExt;
 use futures_util::stream::{BoxStream, select};
+use futures_util::{FutureExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
 
 use super::direct::{Direct, Input};
@@ -63,6 +63,10 @@ impl Portal {
                 Ok(opened) => opened,
                 Err(error) => return drop(answer.send(Err(error))),
             };
+            // It may have been locked while the system asked the user.
+            while let Some(Some(locked)) = desk.locks.next().now_or_never() {
+                watch.locked(locked);
+            }
             if answer.send(Ok(allowed)).is_ok() {
                 let Desk {
                     direct,
@@ -244,9 +248,11 @@ impl Desk {
             .response()
             .map_err(refusal)?;
 
-        let screens: Vec<Shared> = started
-            .streams()
-            .iter()
+        let mut streams: Vec<_> = started.streams().iter().collect();
+        // No system says which one is the main screen. It is usually the one at the origin.
+        streams.sort_by_key(|stream| stream.position() != Some((0, 0)));
+        let screens: Vec<Shared> = streams
+            .into_iter()
             .enumerate()
             .map(|(index, stream)| Shared {
                 node: stream.pipe_wire_node_id(),
@@ -372,8 +378,21 @@ async fn login_service() -> Result<BoxStream<'static, bool>, zbus::Error> {
         "org.freedesktop.login1.Manager",
     )
     .await?;
-    let path: zbus::wire::OwnedObjectPath = session.call("GetSession", &("auto",)).await?;
     let connection = session.connection().clone();
+    // Its signals would simply stay away if the service ended, and one that starts anew does not know this session.
+    let bus = zbus::fdo::DBusProxy::new(&connection).await?;
+    let owners = bus.receive_name_owner_changed_with_args(&[(0, LOGIN)]);
+    let owners = owners.await?;
+    let path: zbus::wire::OwnedObjectPath = session.call("GetSession", &("auto",)).await?;
+    let owner = bus.get_name_owner(LOGIN.try_into()?).await?;
+    let gone = owners.filter(move |change| {
+        let same = change.args().is_ok_and(|args| {
+            let new = args.new_owner().as_ref();
+            new.is_some_and(|new| new.as_str() == owner.as_str())
+        });
+        std::future::ready(!same)
+    });
+    let gone = gone.into_future().map(drop);
     let session =
         zbus::Proxy::new_owned(connection, LOGIN, path, "org.freedesktop.login1.Session").await?;
     // Some desktops say it by the property, some only by the signals.
@@ -384,7 +403,7 @@ async fn login_service() -> Result<BoxStream<'static, bool>, zbus::Error> {
     let hint = session.receive_property_changed::<bool>("LockedHint").await;
     let hint = hint.filter_map(|change| async move { change.get().await.ok() });
     let changes = select(select(lock, unlock), hint);
-    Ok(now.chain(changes).boxed())
+    Ok(now.chain(changes.take_until(gone)).boxed())
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use reis::tokio::{EiEventStream, ei_handshake};
 use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::oneshot;
 
-use super::keys::KeyTable;
+use super::keys::{KeyTable, With};
 use super::{Devices, Place};
 use crate::backend::Press;
 use crate::error::Error;
@@ -261,6 +261,11 @@ impl Direct {
 
     /// The device that got it. None when there was nothing to do.
     fn write(&mut self, input: Input) -> Result<Option<Device>, Error> {
+        // What was held belongs to what comes now: without its control, a shortcut would write a letter.
+        if !input.releases() && self.down.iter().any(|down| down.device.is_none()) {
+            self.down.retain(|down| down.device.is_some());
+            return Err(let_go_already());
+        }
         match input {
             Input::Move { to, x, y } => {
                 let (known, pointer, region) = self.place(&to)?;
@@ -308,10 +313,15 @@ impl Direct {
                 let keys = known.keys.as_ref().ok_or_else(|| Error::Unsupported {
                     reason: "this desktop does not tell its keyboard".into(),
                 })?;
-                let shortcut = [Key::Control, Key::Alt, Key::Super];
-                let shortcut = shortcut.map(What::Key);
-                let shortcut = self.down.iter().any(|down| shortcut.contains(&down.what));
-                let code = keys.find(key, known.layout, shortcut)?;
+                let down = |key| self.down.iter().any(|down| down.what == What::Key(key));
+                let with = if [Key::Control, Key::Alt, Key::Super].into_iter().any(down) {
+                    With::Shortcut
+                } else if down(Key::Shift) {
+                    With::Shift
+                } else {
+                    With::Nothing
+                };
+                let code = keys.find(key, known.layout, with)?;
                 let device = known.device.clone();
                 keyboard.key(code, ei::keyboard::KeyState::Press);
                 self.hold(What::Key(key), &device, code);
@@ -368,9 +378,7 @@ impl Direct {
             return Ok(None);
         };
         let down = self.down.swap_remove(index);
-        let device = down
-            .device
-            .ok_or_else(|| Error::system("the system let go of it already"))?;
+        let device = down.device.ok_or_else(let_go_already)?;
         Ok(Some((device, down.code)))
     }
 }
@@ -379,6 +387,10 @@ fn interface<T: ei::Interface>(device: &Device) -> Result<T, Error> {
     device.interface::<T>().ok_or_else(|| Error::Unsupported {
         reason: "this desktop does not offer this way of input".into(),
     })
+}
+
+fn let_go_already() -> Error {
+    Error::system("the system let go of what was held down")
 }
 
 fn read_keys(device: &Device) -> Result<Option<KeyTable>, Error> {
