@@ -125,8 +125,8 @@ impl Screen for Access {
         let monitor = self.monitor(to.screen)?;
         let x = monitor.x + to.x as i32;
         let y = monitor.y + to.y as i32;
-        self.watcher.watch.sent((x, y));
-        sys::mouse(Mouse::Move(x, y)).inspect_err(|_| self.watcher.watch.not_sent())
+        let before = self.watcher.watch.sent((x, y));
+        sys::mouse(Mouse::Move(x, y)).inspect_err(|_| self.watcher.watch.not_sent(before))
     }
 
     async fn pointer(&mut self) -> Result<Option<Position>, Error> {

@@ -41,18 +41,20 @@ impl Watch {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Before a movement is sent: until the system tells of it, nobody knows where the pointer is.
-    pub(super) fn sent(&self, to: (i32, i32)) {
+    /// Before a movement is sent: until the system tells of it, nobody knows where the pointer is. Returns where it rested.
+    pub(super) fn sent(&self, to: (i32, i32)) -> Option<(i32, i32)> {
         let mut state = self.state();
         state.arrived = None;
         state.sent = Some(to);
+        state.rest
     }
 
-    /// The movement was not sent after all. Whoever goes there now is the user, and so is whoever was seen there meanwhile.
-    pub(super) fn not_sent(&self) {
+    /// The movement was not sent after all. Whoever goes there now is the user, and so is whoever got there meanwhile
+    /// from where the pointer rested before.
+    pub(super) fn not_sent(&self, before: Option<(i32, i32)>) {
         let users = {
             let mut state = self.state();
-            let users = state.sent.take().is_none();
+            let users = state.sent.take().is_none() && before.is_some() && before != state.rest;
             if users {
                 state.arrived = None;
             }
@@ -243,8 +245,8 @@ mod tests {
         let now = Instant::now();
         let watch = Watch::default();
         watch.moved((100, 100), true);
-        watch.sent((500, 500));
-        watch.not_sent();
+        let before = watch.sent((500, 500));
+        watch.not_sent(before);
         assert!(!watch.seen(now, (500, 500)));
         assert!(watch.seen(now + UNTOLD, (500, 500)));
         assert_eq!(watch.pointer(), None);
@@ -253,11 +255,17 @@ mod tests {
     #[test]
     fn a_user_who_went_there_before_the_sending_failed_is_noticed() {
         assert!(after(|watch| {
-            watch.sent((500, 500));
+            let before = watch.sent((500, 500));
             assert!(watch.seen(Instant::now(), (500, 500)));
             assert!(watch.pointer().is_some(), "taken for the agent");
-            watch.not_sent();
+            watch.not_sent(before);
         }));
+        let stays = |watch: &Watch| {
+            let before = watch.sent((100, 100));
+            assert!(watch.seen(Instant::now(), (100, 100)));
+            watch.not_sent(before);
+        };
+        assert!(!after(stays), "it never moved");
     }
 
     #[test]
