@@ -17,6 +17,13 @@
     {
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
+          # The window of the device check loads these when it starts.
+          LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+            pkgs.lib.makeLibraryPath [
+              pkgs.libxkbcommon
+              pkgs.wayland
+            ]
+          );
           packages = [
             pkgs.cargo
             pkgs.clippy
