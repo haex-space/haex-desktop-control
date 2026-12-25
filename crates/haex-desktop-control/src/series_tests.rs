@@ -90,7 +90,8 @@ fn letters(text: &str) -> Vec<Step> {
 
 fn failure(report: &Report) -> Option<(usize, &'static str)> {
     let failed = report.failed.as_ref()?;
-    assert_eq!(report.done, failed.step);
+    // Texts are checked before anything is done.
+    assert!(report.done == failed.step || report.done == 0);
     Some((failed.step, failed.error.code()))
 }
 
@@ -237,7 +238,7 @@ async fn nothing_follows_a_stop_between_two_keys() {
 #[tokio::test(start_paused = true)]
 async fn a_text_goes_in_pieces_with_pauses() {
     let mut desk = desk();
-    let line = "ä".repeat(120);
+    let line = "ä".repeat(220);
     let begun = tokio::time::Instant::now();
     let report = desk
         .hands
@@ -246,14 +247,14 @@ async fn a_text_goes_in_pieces_with_pauses() {
     assert_eq!(failure(&report), None);
     let key = |key| [Input::Key(key, Press::Down), Input::Key(key, Press::Up)];
     let text = |text: &str| Input::Text(text.into());
-    let mut expected = vec![text(&line[..100]), text(&line[..100]), text(&line[..40])];
+    let mut expected = vec![text(&line[..200]), text(&line[..200]), text(&line[..40])];
     expected.extend(key(Key::Enter));
     expected.push(text("b"));
     expected.extend(key(Key::Tab));
     expected.push(text("c"));
     assert_eq!(desk.screen.inputs(), expected);
     assert!(
-        begun.elapsed() >= 7 * BETWEEN_PIECES,
+        begun.elapsed() >= 5 * AFTER_TEXT + 2 * BETWEEN,
         "{:?}",
         begun.elapsed()
     );
@@ -276,12 +277,17 @@ async fn too_much_text_is_refused_before_anything_is_written() {
     let long = "x".repeat(PIECE * MOST_PIECES + 1);
     let lines = "x\n".repeat(MOST_PIECES / 2 + 1);
     let many = vec![typed("x"); MOST_PIECES + 1];
-    for steps in [vec![typed(&long)], vec![typed(&lines)], many] {
+    let last = MOST_PIECES;
+    for (steps, at) in [
+        (vec![typed(&long)], 0),
+        (vec![typed(&lines)], 0),
+        (many, last),
+    ] {
         let report = desk.hands.run(&steps, None).await;
-        assert_eq!(failure(&report), Some((0, "invalid_step")));
+        assert_eq!(failure(&report), Some((at, "invalid_step")));
     }
     let report = desk.hands.run(&[typed("a"), typed("b\u{7}")], None).await;
-    assert_eq!(failure(&report), Some((0, "invalid_step")));
+    assert_eq!(failure(&report), Some((1, "invalid_step")));
     assert_eq!(desk.screen.inputs(), []);
     let most = "x".repeat(PIECE * MOST_PIECES);
     let report = desk.hands.run(&[typed(&most)], None).await;

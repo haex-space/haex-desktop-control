@@ -30,11 +30,12 @@ const DRAG_MOVES: u32 = 10;
 ///
 /// Typing can make a desktop pass open files between its programs. Where they come faster than they are taken they pile up,
 /// and past the limit of the user every program that passes files fails, also the desktop's own. On COSMIC 1.12, 1000
-/// characters sent one by one left nearly 4000 files waiting and brought the desktop down; in pieces it stays near 100.
+/// characters sent one by one left nearly 4000 files waiting and brought the desktop down. There, every piece also makes
+/// Xwayland load two keyboard tables, for up to 100 ms each: with a shorter pause they pile up as long as text comes.
 /// A stop comes at most one piece late.
-const PIECE: usize = 50;
-const BETWEEN_PIECES: Duration = Duration::from_millis(50);
-const MOST_PIECES: usize = 300;
+const PIECE: usize = 100;
+const AFTER_TEXT: Duration = Duration::from_millis(250);
+const MOST_PIECES: usize = 150;
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// The steps are done; whether they changed something is worth no longer wait.
 const LAST_LOOK: Duration = Duration::from_secs(1);
@@ -83,15 +84,17 @@ fn pieces(text: &str) -> Vec<Piece> {
 }
 
 /// Before the first step, so that no half of a text is written.
-fn check_texts(steps: &[Step]) -> Result<(), Error> {
+fn check_texts(steps: &[Step]) -> Result<(), Failure> {
     let mut count = 0;
-    for step in steps {
+    for (index, step) in steps.iter().enumerate() {
         let Step::Type { text } = step else { continue };
+        let refused = |what| {
+            let error = Error::InvalidStep { what };
+            Err(Failure { step: index, error })
+        };
         let written = |character: &char| matches!(character, '\n' | '\r' | '\t');
         if text.chars().any(|one| one.is_control() && !written(&one)) {
-            return Err(Error::InvalidStep {
-                what: "a character that no key can write".into(),
-            });
+            return refused("a character that no key can write".into());
         }
         // No text that long fits, so it need not be cut to know that.
         let long = text.chars().nth(PIECE * MOST_PIECES).is_some();
@@ -103,12 +106,10 @@ fn check_texts(steps: &[Step]) -> Result<(), Error> {
         if count <= MOST_PIECES {
             continue;
         }
-        return Err(Error::InvalidStep {
-            what: format!(
-                "too much text at once: {MOST_PIECES} pieces are allowed. A piece has up to {PIECE} \
+        return refused(format!(
+            "too much text at once: {MOST_PIECES} pieces are allowed. A piece has up to {PIECE} \
                  characters, a line end or a tab is one of its own. Look whether the text arrives, then go on"
-            ),
-        });
+        ));
     }
     Ok(())
 }
@@ -192,10 +193,10 @@ impl Hands {
 
     pub(crate) async fn run(&mut self, steps: &[Step], picture: Option<PictureId>) -> Report {
         let turn = self.begin_turn();
-        if let Err(error) = check_texts(steps) {
+        if let Err(failure) = check_texts(steps) {
             return Report {
                 done: 0,
-                failed: Some(Failure { step: 0, error }),
+                failed: Some(failure),
                 changed: None,
             };
         }
@@ -265,13 +266,14 @@ impl Hands {
                         Piece::Text(text) => {
                             self.may_act().await?;
                             self.screen.type_text(&text).await?;
+                            sleep(AFTER_TEXT).await;
                         }
                         Piece::Key(key) => {
                             self.press(Held::Key(key)).await?;
                             self.release(Held::Key(key)).await?;
+                            sleep(BETWEEN).await;
                         }
                     }
-                    sleep(BETWEEN_PIECES).await;
                 }
             }
             Step::Keys { keys } => self.keys(keys).await?,
