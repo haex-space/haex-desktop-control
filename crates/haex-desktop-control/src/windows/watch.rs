@@ -48,9 +48,19 @@ impl Watch {
         state.sent = Some(to);
     }
 
-    /// The movement was not sent after all. Whoever goes there now is the user.
+    /// The movement was not sent after all. Whoever goes there now is the user, and so is whoever was seen there meanwhile.
     pub(super) fn not_sent(&self) {
-        self.state().sent = None;
+        let users = {
+            let mut state = self.state();
+            let users = state.sent.take().is_none();
+            if users {
+                state.arrived = None;
+            }
+            users
+        };
+        if users {
+            self.ends.user_moved();
+        }
     }
 
     /// Where the agent's last movement arrived.
@@ -238,6 +248,16 @@ mod tests {
         assert!(!watch.seen(now, (500, 500)));
         assert!(watch.seen(now + UNTOLD, (500, 500)));
         assert_eq!(watch.pointer(), None);
+    }
+
+    #[test]
+    fn a_user_who_went_there_before_the_sending_failed_is_noticed() {
+        assert!(after(|watch| {
+            watch.sent((500, 500));
+            assert!(watch.seen(Instant::now(), (500, 500)));
+            assert!(watch.pointer().is_some(), "taken for the agent");
+            watch.not_sent();
+        }));
     }
 
     #[test]

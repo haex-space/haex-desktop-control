@@ -1,6 +1,7 @@
 //! Finds the program that is meant by a name, and starts it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::backend::MayStart;
 use crate::error::Error;
@@ -45,26 +46,44 @@ pub(crate) fn find<P: Named + Clone>(programs: &[P], name: &str) -> Result<P, Er
     }
 }
 
-/// Finding and starting may both take long, so another thread does them. Given up before it starts, nothing is started.
+/// Settles between two threads whether something is started or given up. The first one decides, once.
+#[derive(Clone, Default)]
+struct Decision(Arc<AtomicBool>);
+
+impl Decision {
+    /// Whether this one was the first.
+    fn take(&self) -> bool {
+        !self.0.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// Gives up when it is dropped, unless it is decided already.
+struct Call(Decision);
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
+/// Finding and starting may both take long, so another thread does them. Given up before the start is decided, nothing is
+/// started. Given up later, the program may still appear: the system cannot take a start back.
 pub(crate) async fn launch<P: 'static>(
     find: impl FnOnce() -> Result<P, Error> + Send + 'static,
     may_start: MayStart,
     start: impl FnOnce(&P) -> Result<(), Error> + Send + 'static,
 ) -> Result<(), Error> {
-    // Goes away with this call.
-    let wanted = Arc::new(());
-    let still_wanted = Arc::downgrade(&wanted);
+    let decision = Decision::default();
+    let _call = Call(decision.clone());
     let work = tokio::task::spawn_blocking(move || {
         let program = find()?;
         may_start()?;
-        if still_wanted.strong_count() == 0 {
+        if !decision.take() {
             return Err(Error::Stopped);
         }
         start(&program)
     });
-    let done = work.await;
-    drop(wanted);
-    done.map_err(Error::system)?
+    work.await.map_err(Error::system)?
 }
 
 #[cfg(test)]
@@ -98,6 +117,17 @@ mod tests {
         // The other end goes away without a word.
         let heard = tokio::task::spawn_blocking(move || starts.recv());
         assert!(heard.await.expect("it listens").is_err());
+    }
+
+    #[test]
+    fn a_start_and_giving_up_exclude_each_other() {
+        for _ in 0..1000 {
+            let decision = Decision::default();
+            let call = Call(decision.clone());
+            let gives_up = std::thread::spawn(move || call.0.take());
+            let starts = decision.take();
+            assert_ne!(starts, gives_up.join().expect("it decides"));
+        }
     }
 
     #[tokio::test]
