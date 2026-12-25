@@ -82,8 +82,9 @@ impl Watch {
     pub(super) fn seen(&self, now: Instant, at: (i32, i32)) -> bool {
         let users = {
             let mut state = self.state();
-            // Exactly where the agent sent it.
-            if state.sent == Some(at) {
+            // Where the agent sent it, or right beside it if it was not there before.
+            let there = |to| to == at || near(to, at) && state.rest != Some(at);
+            if state.sent.is_some_and(there) {
                 *state = State {
                     arrived: Some(at),
                     rest: Some(at),
@@ -218,6 +219,19 @@ mod tests {
         // Once it is there, only the user can move it on.
         assert!(!watch.seen(now + UNTOLD, (600, 500)));
         assert!(watch.seen(now + 2 * UNTOLD, (600, 500)));
+        assert_eq!(watch.pointer(), None);
+    }
+
+    #[test]
+    fn a_pointer_right_beside_its_goal_has_arrived_only_if_it_moved() {
+        let now = Instant::now();
+        let watch = Watch::default();
+        watch.moved((100, 100), true);
+        watch.sent((500, 500));
+        assert!(watch.seen(now, (501, 500)));
+        assert_eq!(watch.pointer(), Some((501, 500)));
+        watch.sent((503, 500));
+        assert!(!watch.seen(now, (501, 500)), "where it was before");
         assert_eq!(watch.pointer(), None);
     }
 }
