@@ -48,7 +48,11 @@ when the test says so.
 - **The value of a password field is never handed out**, provided the system marks the field as one.
 - **No picture and no typed text is written** to a disk or a log. `Debug` shows sizes only.
 
-What it does not guarantee: a program in a sandbox with a runtime directory of its own does not see the sessions of others.
+What it does not guarantee:
+
+- A program in a sandbox with a runtime directory of its own does not see the sessions of others.
+- Wayland does not tell who moved the pointer, only where it is. A movement of the user that ends within 3 pixels of where the
+  agent sent the pointer in the last half second is taken for the agent's. The next one beyond that is noticed.
 
 ## License
 

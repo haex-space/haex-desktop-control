@@ -30,6 +30,8 @@ pub(in crate::wayland) struct System {
     pub(in crate::wayland) pause_after: usize,
     /// It ends after this many inputs.
     pub(in crate::wayland) until: usize,
+    /// It takes nothing any more after this many inputs, but keeps the connection.
+    pub(in crate::wayland) hangs_after: usize,
 }
 
 impl Default for System {
@@ -39,6 +41,7 @@ impl Default for System {
             mouse_per_screen: false,
             pause_after: usize::MAX,
             until: usize::MAX,
+            hangs_after: usize::MAX,
         }
     }
 }
@@ -136,6 +139,11 @@ fn serve(socket: UnixStream, system: System, got: &Sender<Got>) {
                 };
                 count += 1;
                 got.send(input).unwrap();
+                if count == system.hangs_after {
+                    loop {
+                        std::thread::park();
+                    }
+                }
                 if count == system.pause_after {
                     let keys = keyboard_device.as_ref().unwrap();
                     keys.paused();
@@ -258,6 +266,21 @@ async fn the_end_of_the_connection_is_noticed() {
         ended |= result.expect("no hanging").is_err();
     }
     assert!(ended);
+}
+
+/// Else the next session would get an access whose way in is blocked.
+#[tokio::test]
+async fn a_system_that_does_not_answer_loses_the_connection() {
+    let system = System {
+        hangs_after: 1,
+        ..System::default()
+    };
+    let (mut direct, got) = connect(system).await;
+    tokio::time::pause();
+    let input = direct.input(Input::Text("lost".into()));
+    let result = tokio::time::timeout(2 * TAKEN, input).await;
+    assert!(result.expect("an end").is_err());
+    drop(got);
 }
 
 #[tokio::test]

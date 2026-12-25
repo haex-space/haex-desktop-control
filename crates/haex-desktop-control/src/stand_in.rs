@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 
-use crate::backend::{Backend, Press, Reports, Screen};
+use crate::backend::{Backend, MayStart, Press, Reports, Screen};
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::types::{
@@ -74,6 +74,7 @@ struct World {
     inputs: Vec<Input>,
     /// After how many inputs in all something happens.
     script: Vec<(usize, Interference)>,
+    while_searching: Option<Interference>,
     background: u8,
     refuses: bool,
     hangs: bool,
@@ -240,6 +241,11 @@ impl StandIn {
         world.script.push((at, Box::new(what)));
     }
 
+    /// Something happens while the next program is searched, before it opens.
+    pub fn while_searching(&self, what: impl FnOnce(&Self) + Send + 'static) {
+        self.world().while_searching = Some(Box::new(what));
+    }
+
     async fn answer(&self) {
         if self.world().hangs {
             std::future::pending::<()>().await;
@@ -326,6 +332,9 @@ impl World {
             .find(|field| Some(field.id) == focus && field.kind != Kind::Button);
         if let Some(field) = field {
             match key {
+                Key::Character(character) if self.held_keys.contains(&Key::Shift) => {
+                    field.text.extend(character.to_uppercase());
+                }
                 Key::Character(character) => field.text.push(character),
                 Key::Enter => field.text.push('\n'),
                 Key::Backspace => drop(field.text.pop()),
@@ -525,8 +534,12 @@ impl Screen for StandIn {
         Ok(())
     }
 
-    async fn open_program(&mut self, name: &str) -> Result<(), Error> {
+    async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
         self.answer().await;
+        let meanwhile = self.world().while_searching.take();
+        if let Some(what) = meanwhile {
+            what(self);
+        }
         let matches: Vec<String> = {
             let world = self.world();
             let programs = world.programs.iter();
@@ -541,6 +554,7 @@ impl Screen for StandIn {
                 matches,
             });
         }
+        may_start()?;
         self.add_window(name);
         Ok(())
     }

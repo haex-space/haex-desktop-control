@@ -21,7 +21,7 @@ mod wayland;
 use std::sync::Arc;
 
 pub use async_trait::async_trait;
-pub use backend::{Backend, Press, Reports, Screen};
+pub use backend::{Backend, MayStart, Press, Reports, Screen};
 pub use control::SessionState;
 pub use error::Error;
 #[cfg(feature = "stand-in")]

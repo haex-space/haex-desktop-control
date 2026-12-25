@@ -25,6 +25,8 @@ use crate::types::{Button, Key};
 
 /// How long the system may take until its devices are ready.
 const READY: Duration = Duration::from_secs(2);
+/// How long it may take to answer for an input. Then nobody knows what became of it, and the access ends.
+const TAKEN: Duration = Duration::from_secs(5);
 /// One notch of the wheel.
 const NOTCH: i32 = 120;
 
@@ -251,12 +253,15 @@ impl Direct {
             let _ = tell.send(());
         });
         self.flush()?;
-        loop {
-            match told.try_recv() {
-                Err(oneshot::error::TryRecvError::Empty) => self.next().await?,
-                _ => return Ok(Ok(())),
+        let answered = async {
+            while let Err(oneshot::error::TryRecvError::Empty) = told.try_recv() {
+                self.next().await?;
             }
-        }
+            Ok(Ok(()))
+        };
+        tokio::time::timeout(TAKEN, answered)
+            .await
+            .unwrap_or_else(|_| Err(Error::system("the system does not answer for the input")))
     }
 
     /// The device that got it. None when there was nothing to do.

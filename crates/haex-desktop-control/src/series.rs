@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::time::sleep;
+use tokio::time::{sleep, sleep_until};
 
 use crate::backend::{Press, Screen};
 use crate::control::{Control, Turn};
@@ -120,6 +120,8 @@ pub(crate) struct Hands {
     hold: HoldCheck,
     turn: Turn,
     held: Vec<Held>,
+    /// When the next piece of text may follow.
+    text_from: Option<tokio::time::Instant>,
     last: Option<Remembered>,
 }
 
@@ -131,6 +133,7 @@ impl Hands {
             control,
             hold,
             held: Vec::new(),
+            text_from: None,
             last: None,
         }
     }
@@ -264,9 +267,14 @@ impl Hands {
                 for piece in pieces(text) {
                     match piece {
                         Piece::Text(text) => {
+                            // An earlier series may have been given up in its pause.
+                            self.text_settled().await;
                             self.may_act().await?;
+                            // Noted first: if the call is given up halfway, it may have been typed all the same.
+                            self.text_typed();
                             self.screen.type_text(&text).await?;
-                            sleep(AFTER_TEXT).await;
+                            self.text_typed();
+                            self.text_settled().await;
                         }
                         Piece::Key(key) => {
                             self.press(Held::Key(key)).await?;
@@ -287,7 +295,9 @@ impl Hands {
             }
             Step::OpenProgram { name } => {
                 self.may_act().await?;
-                self.screen.open_program(name).await?;
+                let (control, turn, hold) = (&self.control, self.turn, &self.hold);
+                let may_start = || may_act(control, turn, hold);
+                self.screen.open_program(name, &may_start).await?;
             }
             Step::Wait { at_most } => self.wait((*at_most).min(LONGEST_WAIT)).await?,
         }
@@ -414,11 +424,18 @@ impl Hands {
     /// leave no time to notice that nobody waits for the series any more.
     async fn may_act(&self) -> Result<(), Error> {
         tokio::task::yield_now().await;
-        self.control.may_act(self.turn)?;
-        if self.hold.is_held() {
-            return Err(Error::Paused);
+        may_act(&self.control, self.turn, &self.hold)
+    }
+
+    fn text_typed(&mut self) {
+        self.text_from = Some(tokio::time::Instant::now() + AFTER_TEXT);
+    }
+
+    /// The pause after a piece of text. It is due also when the series has ended meanwhile.
+    pub(crate) async fn text_settled(&self) {
+        if let Some(from) = self.text_from {
+            sleep_until(from).await;
         }
-        Ok(())
     }
 
     async fn press(&mut self, what: Held) -> Result<(), Error> {
@@ -460,6 +477,14 @@ impl Hands {
             self.control.stop();
         }
     }
+}
+
+fn may_act(control: &Control, turn: Turn, hold: &HoldCheck) -> Result<(), Error> {
+    control.may_act(turn)?;
+    if hold.is_held() {
+        return Err(Error::Paused);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::backend::MayStart;
 use crate::error::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,11 +18,13 @@ struct Program {
 }
 
 /// Looking for it may take long, so it does not hold up the caller. Given up before it is found, nothing is opened.
-pub(crate) async fn open(name: &str) -> Result<(), Error> {
+pub(crate) async fn open(name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
     let wanted = name.to_owned();
     let search = move || find(&installed(&folders(), &desktops()), &wanted);
     let program = tokio::task::spawn_blocking(search);
-    start(&program.await.map_err(Error::system)??)
+    let program = program.await.map_err(Error::system)??;
+    may_start()?;
+    start(&program)
 }
 
 fn start(program: &Program) -> Result<(), Error> {

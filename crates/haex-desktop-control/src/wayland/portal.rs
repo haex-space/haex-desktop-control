@@ -11,7 +11,7 @@ use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, S
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::zbus;
 use futures_util::stream::{BoxStream, select};
-use futures_util::{FutureExt, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use tokio::sync::{mpsc, oneshot};
 
 use super::direct::{Direct, Input};
@@ -395,15 +395,21 @@ async fn login_service() -> Result<BoxStream<'static, bool>, zbus::Error> {
     let gone = gone.into_future().map(drop);
     let session =
         zbus::Proxy::new_owned(connection, LOGIN, path, "org.freedesktop.login1.Session").await?;
-    // Some desktops say it by the property, some only by the signals.
-    let now = session.get_property::<bool>("LockedHint").await?;
-    let now = futures_util::stream::iter([now]);
+    // Some desktops say it by the property, some only by the signals. The state is read last: a lock that comes meanwhile
+    // is waiting behind it.
     let lock = session.receive_signal("Lock").await?.map(|_| true);
     let unlock = session.receive_signal("Unlock").await?.map(|_| false);
     let hint = session.receive_property_changed::<bool>("LockedHint").await;
     let hint = hint.filter_map(|change| async move { change.get().await.ok() });
-    let changes = select(select(lock, unlock), hint);
+    let now = session.get_property::<bool>("LockedHint").await?;
+    let changes = select(select(lock, unlock), only_changes(now, hint));
+    let now = futures_util::stream::iter([now]);
     Ok(now.chain(changes.take_until(gone)).boxed())
+}
+
+/// The property is also told when it stays the same. Where only the signals say that the screen is locked, that would undo them.
+fn only_changes(mut last: bool, told: impl Stream<Item = bool>) -> impl Stream<Item = bool> {
+    told.filter(move |now| std::future::ready(std::mem::replace(&mut last, *now) != *now))
 }
 
 #[cfg(test)]
@@ -412,6 +418,13 @@ mod tests {
     use super::*;
     use crate::backend::Press;
     use crate::types::Key;
+
+    #[tokio::test]
+    async fn a_property_that_stays_the_same_says_nothing() {
+        let told = futures_util::stream::iter([false, true, true, false]);
+        let changes: Vec<bool> = only_changes(false, told).collect().await;
+        assert_eq!(changes, [true, false]);
+    }
 
     #[tokio::test]
     async fn what_nobody_waits_for_is_not_sent_but_a_release_is() {

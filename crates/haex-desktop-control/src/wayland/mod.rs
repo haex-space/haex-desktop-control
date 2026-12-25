@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::backend::{Backend, Press, Reports, Screen};
+use crate::backend::{Backend, MayStart, Press, Reports, Screen};
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::programs;
@@ -189,8 +189,8 @@ impl Screen for Access {
         Err(no_elements())
     }
 
-    async fn open_program(&mut self, name: &str) -> Result<(), Error> {
-        programs::open(name).await
+    async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
+        programs::open(name, may_start).await
     }
 }
 
