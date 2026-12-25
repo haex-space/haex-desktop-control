@@ -193,7 +193,7 @@ impl Screen for Access {
         self.portal.settled().await
     }
 
-    async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
+    async fn open_program(&mut self, name: &str, may_start: MayStart) -> Result<(), Error> {
         programs::open(name, may_start).await
     }
 }

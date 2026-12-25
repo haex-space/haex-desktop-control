@@ -94,12 +94,10 @@ impl<T> Caller<T> {
                 pulse.waker.wake();
                 let asked = Instant::now();
                 tokio::time::sleep(patience / 5).await;
-                if asked.elapsed() >= patience / 5 * 2 {
-                    // This thread was held up itself, for example by a program that starts slowly, and asked nobody meanwhile.
-                    *pulse.seen.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
-                    continue;
-                }
-                let seen = *pulse.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                // Longer than that, this thread was held up itself and asked nobody meanwhile.
+                let held_up = asked.elapsed().saturating_sub(patience / 5);
+                let mut seen = pulse.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                *seen = (*seen + held_up).min(Instant::now());
                 if seen.elapsed() >= patience {
                     return;
                 }
@@ -136,5 +134,22 @@ mod tests {
         }
         caller.answer(());
         assert_eq!(waits.join().ok(), Some(Some(())));
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_is_held_up_again_and_again_still_notices_a_silent_caller() {
+        let patience = Duration::from_millis(500);
+        let (mut caller, _waiting) = call::<()>();
+        let held_up = async {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                // Deliberately blocks the only thread of this runtime.
+                std::thread::sleep(patience / 2);
+            }
+        };
+        tokio::select! {
+            gone = caller.gone(patience) => assert_eq!(gone, Gone::Silent),
+            () = held_up => panic!("nobody noticed"),
+        }
     }
 }

@@ -48,6 +48,11 @@ impl Watch {
         state.sent = Some(to);
     }
 
+    /// The movement was not sent after all. Whoever goes there now is the user.
+    pub(super) fn not_sent(&self) {
+        self.state().sent = None;
+    }
+
     /// Where the agent's last movement arrived.
     pub(super) fn pointer(&self) -> Option<(i32, i32)> {
         self.state().arrived
@@ -220,6 +225,18 @@ mod tests {
         // Once it is there, only the user can move it on.
         assert!(!watch.seen(now + UNTOLD, (600, 500)));
         assert!(watch.seen(now + 2 * UNTOLD, (600, 500)));
+        assert_eq!(watch.pointer(), None);
+    }
+
+    #[test]
+    fn a_movement_that_was_not_sent_is_not_the_agents() {
+        let now = Instant::now();
+        let watch = Watch::default();
+        watch.moved((100, 100), true);
+        watch.sent((500, 500));
+        watch.not_sent();
+        assert!(!watch.seen(now, (500, 500)));
+        assert!(watch.seen(now + UNTOLD, (500, 500)));
         assert_eq!(watch.pointer(), None);
     }
 

@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 use crate::backend::MayStart;
 use crate::error::Error;
-use crate::named::{Named, find};
+use crate::named::{Named, find, launch};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Program {
@@ -18,14 +18,10 @@ struct Program {
     directory: Option<String>,
 }
 
-/// Looking for it may take long, so it does not hold up the caller. Given up before it is found, nothing is opened.
-pub(crate) async fn open(name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
+pub(crate) async fn open(name: &str, may_start: MayStart) -> Result<(), Error> {
     let wanted = name.to_owned();
     let search = move || find(&installed(&folders(), &desktops()), &wanted);
-    let program = tokio::task::spawn_blocking(search);
-    let program = program.await.map_err(Error::system)??;
-    may_start()?;
-    start(&program)
+    launch(search, may_start, start).await
 }
 
 fn start(program: &Program) -> Result<(), Error> {
