@@ -15,7 +15,7 @@ const TOLERANCE: f64 = 3.0;
 #[derive(Default)]
 pub(crate) struct OwnMovement {
     sent: VecDeque<(Instant, Position)>,
-    /// Where the pointer was before the agent moved it, or where the user left it.
+    /// Where the pointer was last known to be: where the user left it, or where a movement of the agent arrived.
     rest: Option<Position>,
 }
 
@@ -29,13 +29,28 @@ impl OwnMovement {
         self.sent.push_back((now, to));
     }
 
+    /// The movement that was sent last did not go out.
+    pub(crate) fn withdrawn(&mut self) {
+        self.sent.pop_back();
+    }
+
     /// The system reports the pointer. Whether it was the user who moved it.
     pub(crate) fn is_users(&mut self, now: Instant, at: Position) -> bool {
         let newest = self.sent.len().wrapping_sub(1);
-        let own = self.sent.iter().enumerate().any(|(index, (sent, to))| {
-            (index == newest || now.saturating_duration_since(*sent) <= ECHO) && near(*to, at)
-        });
-        if own || self.rest.is_some_and(|rest| near(rest, at)) {
+        let own = self
+            .sent
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(index, (sent, to))| {
+                (*index == newest || now.saturating_duration_since(*sent) <= ECHO) && near(*to, at)
+            });
+        if let Some((_, (_, to))) = own {
+            // Where it was sent, not where it was reported: a slow hand must not drag this place along.
+            self.rest = Some(*to);
+            return false;
+        }
+        if self.rest.is_some_and(|rest| near(rest, at)) {
             return false;
         }
         let first = self.rest.is_none() && self.sent.is_empty();

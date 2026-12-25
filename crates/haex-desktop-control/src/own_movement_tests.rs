@@ -69,3 +69,30 @@ fn an_old_position_is_no_excuse() {
     own.sent(after(start, 10), at(500.0));
     assert!(own.is_users(after(start, 2000), at(100.0)));
 }
+
+#[test]
+fn the_place_the_agent_left_is_no_excuse_either() {
+    let (mut own, start) = (OwnMovement::default(), Instant::now());
+    assert!(!own.is_users(start, at(10.0)));
+    own.sent(after(start, 100), at(500.0));
+    assert!(!own.is_users(after(start, 120), at(500.0)));
+    assert!(own.is_users(after(start, 5000), at(10.0)));
+}
+
+#[test]
+fn a_lost_movement_leaves_it_where_the_agent_had_brought_it() {
+    let (mut own, start) = (OwnMovement::default(), Instant::now());
+    own.sent(start, at(500.0));
+    assert!(!own.is_users(after(start, 20), at(500.0)));
+    own.sent(after(start, 5000), at(900.0));
+    assert!(!own.is_users(after(start, 5100), at(500.0)));
+}
+
+#[test]
+fn a_movement_that_did_not_go_out_does_not_count() {
+    let (mut own, start) = (OwnMovement::default(), Instant::now());
+    assert!(!own.is_users(start, at(10.0)));
+    own.sent(after(start, 100), at(500.0));
+    own.withdrawn();
+    assert!(own.is_users(after(start, 200), at(500.0)));
+}
