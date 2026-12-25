@@ -79,6 +79,24 @@ fn a_point_means_its_place_on_the_screen() {
 }
 
 #[test]
+fn a_point_never_means_a_neighbour_of_what_it_shows() {
+    let (picture, _) = remember(&plain(800, 10), None, Some((600, 10)));
+    for x in 0..600 {
+        let at = picture.position(Point { x, y: 0 }).expect("in the picture");
+        assert!(
+            shown_by(x, 600, 800).contains(&(at.x as usize)),
+            "{x}: {at:?}"
+        );
+    }
+}
+
+#[test]
+fn a_large_screen_in_one_pixel_keeps_its_colour() {
+    let white = Frame::new(7680, 4320, vec![255; 7680 * 4320 * 4]).expect("a frame");
+    assert_eq!(white.fit(Some((1, 1))).rgba, [255; 4]);
+}
+
+#[test]
 fn a_region_beside_the_screen_is_refused() {
     let frame = plain(100, 100);
     for region in [

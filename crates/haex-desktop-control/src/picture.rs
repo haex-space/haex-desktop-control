@@ -1,6 +1,7 @@
 //! Pictures: cut out, made smaller, compared.
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::Error;
@@ -99,23 +100,19 @@ impl Frame {
         }
         let width = ((f64::from(self.width) * scale) as u32).max(1);
         let height = ((f64::from(self.height) * scale) as u32).max(1);
-        let span = |index: u32, small: u32, large: u32| {
-            let at = |index: u32| (u64::from(index) * u64::from(large) / u64::from(small)) as usize;
-            at(index)..at(index + 1)
-        };
         let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
         for y in 0..height {
-            let rows = span(y, height, self.height);
+            let rows = shown_by(y, height, self.height);
             for x in 0..width {
-                let columns = span(x, width, self.width);
-                let count = (rows.len() * columns.len()) as u32;
-                let mut sums = [0u32; 4];
+                let columns = shown_by(x, width, self.width);
+                let count = (rows.len() * columns.len()) as u64;
+                let mut sums = [0u64; 4];
                 for row in rows.clone() {
                     let start = row * self.width as usize;
                     let pixels = &self.rgba[(start + columns.start) * 4..(start + columns.end) * 4];
                     for pixel in pixels.as_chunks::<4>().0 {
                         for (sum, value) in sums.iter_mut().zip(pixel) {
-                            *sum += u32::from(*value);
+                            *sum += u64::from(*value);
                         }
                     }
                 }
@@ -128,6 +125,12 @@ impl Frame {
             rgba,
         }
     }
+}
+
+/// The pixels of the screen, along one side, that a pixel of a smaller picture shows.
+fn shown_by(index: u32, small: u32, large: u32) -> Range<usize> {
+    let at = |index: u32| (u64::from(index) * u64::from(large) / u64::from(small)) as usize;
+    at(index)..at(index + 1)
 }
 
 /// The last picture the caller was given, with the pixels of the screen it was made from.
@@ -197,8 +200,8 @@ impl Remembered {
             });
         }
         let place = |at: u32, start: u32, large: u32, small: u32| {
-            let inside = (f64::from(at) + 0.5) * f64::from(large) / f64::from(small);
-            f64::from(start) + inside.floor()
+            let shown = shown_by(at, small, large);
+            f64::from(start) + ((shown.start + shown.end) / 2) as f64
         };
         Ok(Position {
             screen: self.screen,

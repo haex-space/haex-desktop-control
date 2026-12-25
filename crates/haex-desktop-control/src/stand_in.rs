@@ -57,6 +57,9 @@ type Interference = Box<dyn FnOnce(&StandIn) + Send>;
 
 #[derive(Default)]
 struct World {
+    /// The next number for a window or a field. None is given twice.
+    next: u64,
+    /// The front one last.
     windows: Vec<(WindowId, String)>,
     fields: Vec<Field>,
     programs: Vec<String>,
@@ -96,7 +99,7 @@ impl StandIn {
     /// Opens a window.
     pub fn add_window(&self, title: &str) -> WindowId {
         let mut world = self.world();
-        let id = WindowId(world.windows.len() as u64 + 1);
+        let id = WindowId(world.number());
         world.windows.push((id, title.into()));
         id
     }
@@ -104,7 +107,7 @@ impl StandIn {
     /// Puts a field into a window, at this place of the screen.
     pub fn add_field(&self, window: WindowId, kind: Kind, name: &str, area: Region) -> ElementId {
         let mut world = self.world();
-        let id = ElementId(world.fields.len() as u64 + 1);
+        let id = ElementId(world.number());
         world.fields.push(Field {
             id,
             window,
@@ -141,7 +144,7 @@ impl StandIn {
         field.map_or(0, |field| field.clicks)
     }
 
-    /// The titles of all windows.
+    /// The titles of all windows, the front one last.
     pub fn windows(&self) -> Vec<String> {
         let world = self.world();
         world
@@ -239,6 +242,11 @@ impl StandIn {
 }
 
 impl World {
+    fn number(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
     fn apply(&mut self, input: Input) {
         match input {
             Input::Moved(x, y) => self.pointer = (x, y),
@@ -366,9 +374,21 @@ impl Screen for StandIn {
     async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error> {
         self.answer().await;
         let world = self.world();
+        let front = world.windows.last().map(|(id, _)| *id);
+        let listed = world.windows.iter().filter(|_| window.is_none());
+        let windows = listed.map(|(id, title)| Element {
+            id: ElementId(id.0),
+            window: *id,
+            role: "window".into(),
+            name: title.clone(),
+            value: None,
+            secret: false,
+            actions: vec!["press".into()],
+            position: None,
+        });
         let fields = world.fields.iter();
-        Ok(fields
-            .filter(|field| window.is_none_or(|window| window == field.window))
+        let fields = fields
+            .filter(|field| window.or(front) == Some(field.window))
             .map(|field| Element {
                 id: field.id,
                 window: field.window,
@@ -388,8 +408,8 @@ impl Screen for StandIn {
                     x: f64::from(field.area.x + field.area.width / 2),
                     y: f64::from(field.area.y + field.area.height / 2),
                 }),
-            })
-            .collect())
+            });
+        Ok(windows.chain(fields).collect())
     }
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
@@ -436,6 +456,11 @@ impl Screen for StandIn {
     async fn press_element(&mut self, element: ElementId) -> Result<(), Error> {
         self.answer().await;
         let mut world = self.world();
+        if let Some(at) = world.windows.iter().position(|(id, _)| id.0 == element.0) {
+            let window = world.windows.remove(at);
+            world.windows.push(window);
+            return Ok(());
+        }
         let field = world.fields.iter_mut().find(|field| field.id == element);
         let field = field.ok_or(Error::ElementGone)?;
         field.clicks += 1;

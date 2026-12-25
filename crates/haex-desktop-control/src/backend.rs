@@ -45,7 +45,8 @@ pub trait Screen: Send {
     /// The whole screen as it looks now, without the pointer.
     async fn frame(&mut self, screen: ScreenId) -> Result<Frame, Error>;
 
-    /// The elements of a window, or the windows and what is in the front one.
+    /// The elements of a window, or all windows, each as an element with the role `window`, and what is in the front one.
+    /// Pressing a window brings it to the front.
     async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error>;
 
     /// Sends a movement. It need not have arrived when this returns.

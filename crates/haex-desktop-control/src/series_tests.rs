@@ -274,7 +274,10 @@ async fn an_access_that_cannot_release_a_key_is_given_up() {
     let report = desk.hands.run(&[typed("abc")], None).await;
     assert_eq!(failure(&report), Some((0, "paused")));
     desk.hands.release_all().await;
-    assert_eq!(desk.control.may_act(), Err(Error::Stopped));
+    assert_eq!(
+        desk.control.may_act(desk.control.turn()),
+        Err(Error::Stopped)
+    );
     assert!(!desk.control.has_screen());
 }
 
@@ -392,4 +395,64 @@ async fn waiting_ends_with_a_change_or_with_the_time() {
     );
     let report = desk.run(&[wait(150)]).await;
     assert_eq!((report.done, report.changed), (1, Some(false)));
+}
+
+/// Whoever paused wants the old series gone, however soon it goes on.
+#[tokio::test]
+async fn a_series_does_not_survive_a_short_pause() {
+    let mut desk = desk();
+    let control = desk.control.clone();
+    desk.screen.after_inputs(3, move |_| {
+        control.pause();
+        control.resume().expect("it goes on");
+    });
+    let report = desk.hands.run(&[typed("abcdef")], None).await;
+    assert_eq!(failure(&report), Some((0, "paused")));
+    desk.hands.release_all().await;
+    let report = desk.hands.run(&[typed("a")], None).await;
+    assert_eq!(failure(&report), None);
+}
+
+#[tokio::test]
+async fn waiting_ends_in_time_when_the_system_shows_nothing() {
+    let mut desk = desk();
+    let picture = desk.picture().await.id;
+    desk.screen.hang(true);
+    let wait = [Step::Wait {
+        at_most: Duration::from_millis(50),
+    }];
+    let run = desk.hands.run(&wait, Some(picture));
+    let report = tokio::time::timeout(Duration::from_secs(5), run).await;
+    let report = report.expect("the wait has an end");
+    assert_eq!((report.done, report.changed), (1, None));
+}
+
+#[tokio::test]
+async fn the_windows_are_listed_with_what_is_in_the_front_one() {
+    let mut desk = desk();
+    let sheet = desk.screen.add_window("Sheet");
+    let area = Region {
+        x: 0,
+        y: 0,
+        width: 10,
+        height: 10,
+    };
+    let gone = desk.screen.add_field(sheet, Kind::Button, "Old", area);
+    desk.screen.remove_field(gone);
+    let cell = desk.screen.add_field(sheet, Kind::Text, "Cell", area);
+    assert_ne!(gone, cell, "a number is never given twice");
+    let elements = desk.hands.elements(None).await.expect("a list");
+    let names = |elements: &[Element]| -> Vec<String> {
+        elements
+            .iter()
+            .map(|element| element.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&elements), ["Letter", "Sheet", "Cell"]);
+    let element = elements[0].id;
+    desk.hands
+        .run(&[Step::PressElement { element }], None)
+        .await;
+    let elements = desk.hands.elements(None).await.expect("a list");
+    assert_eq!(names(&elements), ["Sheet", "Letter", "Text"]);
 }

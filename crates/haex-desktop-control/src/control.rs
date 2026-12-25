@@ -26,6 +26,10 @@ pub enum SessionState {
     Ended,
 }
 
+/// The time from one pause to the next.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Turn(u64);
+
 pub(crate) struct Control {
     word: AtomicU64,
     changed: Notify,
@@ -57,12 +61,18 @@ impl Control {
         }
     }
 
+    /// Begins a series or a look. It ends with the next pause, even if that is over before anyone noticed it.
+    pub(crate) fn turn(&self) -> Turn {
+        Turn(self.word.load(Ordering::SeqCst))
+    }
+
     /// Asked before every input.
-    pub(crate) fn may_act(&self) -> Result<(), Error> {
-        match self.state() {
-            SessionState::Running => Ok(()),
-            SessionState::Paused => Err(Error::Paused),
-            SessionState::Ended => Err(Error::Stopped),
+    pub(crate) fn may_act(&self, turn: Turn) -> Result<(), Error> {
+        let now = self.word.load(Ordering::SeqCst);
+        match now & STATE {
+            ENDED => Err(Error::Stopped),
+            RUNNING if now == turn.0 => Ok(()),
+            _ => Err(Error::Paused),
         }
     }
 
@@ -116,7 +126,7 @@ impl Control {
         );
         if resumed.is_err() {
             self.say_state(lock);
-            return self.may_act();
+            return self.may_act(self.turn());
         }
         Ok(())
     }
@@ -138,9 +148,9 @@ impl Control {
         }
     }
 
-    /// Returns as soon as the session is paused or has ended.
-    pub(crate) async fn halted(&self) -> Error {
-        self.until(|| self.may_act().err()).await
+    /// Returns as soon as this turn is over by a pause or a stop.
+    pub(crate) async fn halted(&self, turn: Turn) -> Error {
+        self.until(|| self.may_act(turn).err()).await
     }
 
     /// Returns as soon as the session has ended.

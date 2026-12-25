@@ -19,7 +19,17 @@ fn an_ended_session_never_acts_again() {
     control.stop();
     control.pause();
     assert_eq!(control.resume(), Err(Error::Stopped));
-    assert_eq!(control.may_act(), Err(Error::Stopped));
+    assert_eq!(control.may_act(control.turn()), Err(Error::Stopped));
+}
+
+#[test]
+fn a_pause_ends_the_turn_even_if_it_is_over_at_once() {
+    let (_directory, control) = control();
+    let turn = control.turn();
+    control.pause();
+    control.resume().expect("it goes on");
+    assert_eq!(control.may_act(turn), Err(Error::Paused));
+    assert_eq!(control.may_act(control.turn()), Ok(()));
 }
 
 #[test]

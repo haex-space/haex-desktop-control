@@ -138,7 +138,7 @@ impl Session {
         self.ask(|answer| Command::Look(options, answer)).await
     }
 
-    /// The elements of a window, or the windows and what is in the front one.
+    /// The elements of a window, or all windows, each as an element with the role `window`, and what is in the front one.
     pub async fn elements(&self, window: Option<WindowId>) -> Result<Vec<Element>, Error> {
         self.ask(|answer| Command::Elements(window, answer)).await
     }
@@ -314,9 +314,10 @@ async fn serve(
             // The session was dropped.
             None => return,
             Some(Command::Look(options, answer)) => {
+                let turn = hands.begin_turn();
                 let result = tokio::select! {
                     biased;
-                    halted = control.halted() => Err(halted),
+                    halted = control.halted(turn) => Err(halted),
                     result = hands.look(options) => result,
                 };
                 if answer.send(result).is_err() {
@@ -324,9 +325,10 @@ async fn serve(
                 }
             }
             Some(Command::Elements(window, answer)) => {
+                let turn = hands.begin_turn();
                 let result = tokio::select! {
                     biased;
-                    halted = control.halted() => Err(halted),
+                    halted = control.halted(turn) => Err(halted),
                     result = hands.elements(window) => result,
                 };
                 let _ = answer.send(result);

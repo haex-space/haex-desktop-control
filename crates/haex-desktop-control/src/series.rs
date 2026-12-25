@@ -1,12 +1,13 @@
 //! Doing things: the one place from which input goes to the system.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::time::sleep;
 
 use crate::backend::{Press, Screen};
-use crate::control::Control;
+use crate::control::{Control, Turn};
 use crate::error::Error;
 use crate::lock::HoldCheck;
 use crate::picture::{Frame, Remembered};
@@ -26,6 +27,8 @@ const RELEASE: Duration = Duration::from_millis(200);
 const BETWEEN: Duration = Duration::from_millis(20);
 const DRAG_MOVES: u32 = 10;
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// The steps are done; whether they changed something is worth no longer wait.
+const LAST_LOOK: Duration = Duration::from_secs(1);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub(crate) struct Hands {
     screen: Box<dyn Screen>,
     control: Arc<Control>,
     hold: HoldCheck,
+    turn: Turn,
     held: Vec<Held>,
     last: Option<Remembered>,
 }
@@ -46,6 +50,7 @@ impl Hands {
     pub(crate) fn new(screen: Box<dyn Screen>, control: Arc<Control>, hold: HoldCheck) -> Self {
         Self {
             screen,
+            turn: control.turn(),
             control,
             hold,
             held: Vec::new(),
@@ -55,6 +60,12 @@ impl Hands {
 
     pub(crate) fn into_screen(self) -> Box<dyn Screen> {
         self.screen
+    }
+
+    /// Before every look and every series.
+    pub(crate) fn begin_turn(&mut self) -> Turn {
+        self.turn = self.control.turn();
+        self.turn
     }
 
     /// Forgets the last picture, because the caller never got it.
@@ -104,6 +115,7 @@ impl Hands {
     }
 
     pub(crate) async fn run(&mut self, steps: &[Step], picture: Option<PictureId>) -> Report {
+        let turn = self.begin_turn();
         let mut done = 0;
         let mut failed = None;
         for step in steps {
@@ -111,7 +123,7 @@ impl Hands {
             let control = self.control.clone();
             let result = tokio::select! {
                 biased;
-                halted = control.halted() => Err(halted),
+                halted = control.halted(turn) => Err(halted),
                 result = self.step(step, picture) => result,
             };
             if let Err(error) = result {
@@ -132,8 +144,8 @@ impl Hands {
         let control = self.control.clone();
         let now = tokio::select! {
             biased;
-            _ = control.halted() => return None,
-            now = self.screen.frame(last.screen) => now.ok()?,
+            _ = control.halted(self.turn) => return None,
+            now = tokio::time::timeout(LAST_LOOK, self.screen.frame(last.screen)) => now.ok()?.ok()?,
         };
         Some(last.changed(&now))
     }
@@ -195,7 +207,8 @@ impl Hands {
     }
 
     async fn keys(&mut self, keys: &[Key]) -> Result<(), Error> {
-        let twice = (1..keys.len()).any(|index| keys[..index].contains(&keys[index]));
+        let mut seen = HashSet::new();
+        let twice = !keys.iter().all(|key| seen.insert(*key));
         let unknown = keys
             .iter()
             .any(|key| matches!(key, Key::Function(number) if !(1..=24).contains(number)));
@@ -284,31 +297,35 @@ impl Hands {
         Err(Error::PointerNotThere)
     }
 
+    /// The time counts for everything in it, also for a system that is slow to show its screen.
     async fn wait(&mut self, at_most: Duration) -> Result<(), Error> {
-        let begun = Instant::now();
+        let change = tokio::time::timeout(at_most, self.change()).await;
+        change.unwrap_or(Ok(()))
+    }
+
+    async fn change(&mut self) -> Result<(), Error> {
         if !self.screen.abilities().picture {
-            sleep(at_most).await;
-            return Ok(());
+            // Nobody would notice a change.
+            std::future::pending::<()>().await;
         }
         let screen = match &self.last {
             Some(last) => last.screen,
             None => self.main_screen()?,
         };
         let before: Frame = self.screen.frame(screen).await?;
-        while let Some(left) = at_most.checked_sub(begun.elapsed()) {
-            sleep(left.min(BETWEEN_LOOKS)).await;
+        loop {
+            sleep(BETWEEN_LOOKS).await;
             if self.screen.frame(screen).await? != before {
-                break;
+                return Ok(());
             }
         }
-        Ok(())
     }
 
     /// Asked before every input. It also gives way for a moment: a system that takes every input at once would otherwise
     /// leave no time to notice that nobody waits for the series any more.
     async fn may_act(&self) -> Result<(), Error> {
         tokio::task::yield_now().await;
-        self.control.may_act()?;
+        self.control.may_act(self.turn)?;
         if self.hold.is_held() {
             return Err(Error::Paused);
         }
@@ -345,6 +362,7 @@ impl Hands {
                 Err(_) => Error::system("no answer"),
             };
             tracing::warn!(%error, "something held could not be released, the access is given up");
+            self.held.clear();
             self.control.lose_screen();
             self.control.stop();
         }
