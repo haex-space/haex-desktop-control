@@ -46,7 +46,7 @@ impl Streams {
                     for (_, feed) in &screens {
                         feed.fail(&error);
                     }
-                    watch.sharing_ended();
+                    watch.ends.sharing_ended();
                 }
             })
             .map_err(Error::system)?;
@@ -326,7 +326,7 @@ impl Reader {
 
     fn over(&self, why: &str) {
         self.feed.fail(&Error::system(why));
-        self.watch.sharing_ended();
+        self.watch.ends.sharing_ended();
     }
 
     fn take_format(&mut self, stream: &Stream, format: &Pod) -> Result<(), Error> {

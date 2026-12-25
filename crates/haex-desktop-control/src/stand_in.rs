@@ -539,7 +539,7 @@ impl Screen for StandIn {
         Ok(())
     }
 
-    async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error> {
+    async fn open_program(&mut self, name: &str, may_start: MayStart) -> Result<(), Error> {
         self.answer().await;
         let meanwhile = self.world().while_searching.take();
         if let Some(what) = meanwhile {

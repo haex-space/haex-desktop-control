@@ -6,6 +6,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::error::Error;
@@ -125,16 +126,19 @@ impl Drop for DeviceHold {
 }
 
 /// Looks whether somebody holds the device.
-pub(crate) struct HoldCheck(File);
+///
+/// Two threads that ask at once would take each other for a hold.
+pub(crate) struct HoldCheck(Mutex<File>);
 
 impl HoldCheck {
     pub(crate) fn new(directory: &Path) -> Result<Self, Error> {
-        open(directory, HOLD).map(Self)
+        open(directory, HOLD).map(Mutex::new).map(Self)
     }
 
     /// Whatever goes wrong counts as held.
     pub(crate) fn is_held(&self) -> bool {
-        self.0.try_lock().is_err() || self.0.unlock().is_err()
+        let file = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        file.try_lock().is_err() || file.unlock().is_err()
     }
 }
 

@@ -92,8 +92,12 @@ impl<T> Caller<T> {
         let silent = async {
             loop {
                 pulse.waker.wake();
+                let asked = Instant::now();
                 tokio::time::sleep(patience / 5).await;
-                let seen = *pulse.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                // Longer than that, this thread was held up itself and asked nobody meanwhile.
+                let held_up = asked.elapsed().saturating_sub(patience / 5);
+                let mut seen = pulse.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                *seen = (*seen + held_up).min(Instant::now());
                 if seen.elapsed() >= patience {
                     return;
                 }
@@ -102,6 +106,50 @@ impl<T> Caller<T> {
         tokio::select! {
             () = self.answer.closed() => Gone::Dropped,
             () = silent => Gone::Silent,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_worker_that_was_held_up_does_not_blame_the_caller() {
+        let patience = Duration::from_millis(500);
+        let (mut caller, waiting) = call::<()>();
+        let waits = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.expect("a runtime").block_on(waiting.answer())
+        });
+        let held_up = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            // Deliberately blocks the only thread of this runtime.
+            std::thread::sleep(patience * 2);
+            tokio::time::sleep(patience).await;
+        };
+        tokio::select! {
+            gone = caller.gone(patience) => panic!("{gone:?}"),
+            () = held_up => {}
+        }
+        caller.answer(());
+        assert_eq!(waits.join().ok(), Some(Some(())));
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_is_held_up_again_and_again_still_notices_a_silent_caller() {
+        let patience = Duration::from_millis(500);
+        let (mut caller, _waiting) = call::<()>();
+        let held_up = async {
+            for _ in 0..20 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                // Deliberately blocks the only thread of this runtime.
+                std::thread::sleep(patience / 2);
+            }
+        };
+        tokio::select! {
+            gone = caller.gone(patience) => assert_eq!(gone, Gone::Silent),
+            () = held_up => panic!("nobody noticed"),
         }
     }
 }

@@ -76,15 +76,16 @@ pub trait Screen: Send {
     /// Gives an element a text by its own interface.
     async fn set_element_text(&mut self, element: ElementId, text: &str) -> Result<(), Error>;
 
-    /// Returns when nothing that was sent is on its way any more, also of calls that were given up.
+    /// Returns when no input that was sent is on its way any more, also of calls that were given up.
     async fn settled(&mut self) -> Result<(), Error>;
 
     /// Opens the one program with this name. Finding it may take a while, so `may_start` is asked right before it starts.
-    async fn open_program(&mut self, name: &str, may_start: MayStart<'_>) -> Result<(), Error>;
+    /// The start itself may wait too, for example for a question of the system to the user. It must not hold up this thread.
+    async fn open_program(&mut self, name: &str, may_start: MayStart) -> Result<(), Error>;
 }
 
-/// Whether something may still be done, or the reason why not.
-pub type MayStart<'a> = &'a (dyn Fn() -> Result<(), Error> + Send + Sync);
+/// Whether something may still be done, or the reason why not. It may be asked on any thread, also after the call was given up.
+pub type MayStart = Box<dyn Fn() -> Result<(), Error> + Send>;
 
 /// Down or up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

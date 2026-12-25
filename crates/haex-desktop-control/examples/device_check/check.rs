@@ -21,11 +21,25 @@ const BLUE: u32 = 0x10_30_80;
 const MARKS: [u32; 5] = [0xff_00_ff, 0x00_ff_ff, 0xff_80_00, 0x00_ff_00, 0x40_00_ff];
 /// Half the side of a mark.
 const HALF: u32 = 20;
+#[cfg(not(windows))]
 const TEXT: &str = "Grüße, ß € {[()]} Łódź я 😀 The End.";
+/// Without the emoji: this window's toolkit loses it on Windows, where other programs get it.
+#[cfg(windows)]
+const TEXT: &str = "Grüße, ß € {[()]} Łódź я The End.";
 
 /// Asks for the parts that type a lot. They are refused on a real desktop: such a test once brought one down.
 const STRESS: &str = "--stress-in-a-virtual-machine";
 
+#[cfg(windows)]
+fn in_a_virtual_machine() -> bool {
+    let maker = std::process::Command::new("reg")
+        .args(["query", r"HKLM\HARDWARE\DESCRIPTION\System\BIOS", "/v"])
+        .arg("SystemManufacturer")
+        .output();
+    maker.is_ok_and(|maker| String::from_utf8_lossy(&maker.stdout).contains("QEMU"))
+}
+
+#[cfg(not(windows))]
 fn in_a_virtual_machine() -> bool {
     std::process::Command::new("systemd-detect-virt")
         .args(["--vm", "--quiet"])

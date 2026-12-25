@@ -119,7 +119,7 @@ fn check_texts(steps: &[Step]) -> Result<(), Failure> {
 pub(crate) struct Hands {
     screen: Box<dyn Screen>,
     control: Arc<Control>,
-    hold: HoldCheck,
+    hold: Arc<HoldCheck>,
     turn: Turn,
     held: Vec<Held>,
     /// When the next piece of text may follow.
@@ -135,7 +135,7 @@ impl Hands {
             screen,
             turn: control.turn(),
             control,
-            hold,
+            hold: Arc::new(hold),
             held: Vec::new(),
             text_from: None,
             typing: false,
@@ -300,9 +300,9 @@ impl Hands {
             }
             Step::OpenProgram { name } => {
                 self.may_act().await?;
-                let (control, turn, hold) = (&self.control, self.turn, &self.hold);
-                let may_start = || may_act(control, turn, hold);
-                self.screen.open_program(name, &may_start).await?;
+                let (control, turn, hold) = (self.control.clone(), self.turn, self.hold.clone());
+                let may_start = Box::new(move || may_act(&control, turn, &hold));
+                self.screen.open_program(name, may_start).await?;
             }
             Step::Wait { at_most } => self.wait((*at_most).min(LONGEST_WAIT)).await?,
         }
