@@ -6,9 +6,7 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ashpd::desktop::remote_desktop::{
-    Axis, DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions,
-};
+use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::zbus;
@@ -16,21 +14,14 @@ use futures_util::StreamExt;
 use futures_util::stream::{BoxStream, select};
 use tokio::sync::{mpsc, oneshot};
 
+use super::direct::{Direct, Input};
 use super::watch::Watch;
-use super::{Devices, Shared};
-use crate::backend::Press;
+use super::{Devices, Place, Shared};
 use crate::error::Error;
-use crate::types::{AccessOptions, Button};
+use crate::types::AccessOptions;
 
 /// How long the portal may take to close a session. The system closes it anyway when the connection goes.
 const CLOSING: Duration = Duration::from_secs(1);
-
-pub(super) enum Input {
-    Move { node: u32, x: f64, y: f64 },
-    Button(Button, Press),
-    Scroll { right: i32, down: i32 },
-    Key(i32, Press),
-}
 
 /// What the user allowed.
 pub(super) struct Allowed {
@@ -54,21 +45,26 @@ impl Portal {
         let (inputs, received) = mpsc::unbounded_channel();
         let (alive, gone) = oneshot::channel();
         let (answer, answered) = oneshot::channel();
-        on_own_thread(async move {
+        on_own_thread(move || async move {
             let mut answer: oneshot::Sender<Result<Allowed, Error>> = answer;
             let opened = tokio::select! {
                 opened = Desk::open(options) => opened,
                 // Whoever asked gave up. The dialog goes with the connection.
                 () = answer.closed() => return,
             };
-            let (desk, allowed) = match opened {
+            let (mut desk, allowed) = match opened {
                 Ok(opened) => opened,
                 Err(error) => return drop(answer.send(Err(error))),
             };
             if answer.send(Ok(allowed)).is_ok() {
+                let Desk {
+                    direct, session, ..
+                } = &mut desk;
                 tokio::select! {
-                    () = desk.serve(received) => {}
-                    () = desk.watch(&watch) => {}
+                    ended = serve(direct, received) => if ended.is_err() {
+                        watch.sharing_ended();
+                    },
+                    () = watch_sharing(session, &watch) => {}
                     _ = gone => {}
                 }
             }
@@ -98,7 +94,7 @@ impl Portal {
 /// What the portal could offer, without asking the user.
 pub(super) async fn abilities() -> Result<Devices, Error> {
     let (answer, answered) = oneshot::channel();
-    on_own_thread(async move {
+    on_own_thread(move || async move {
         let _ = answer.send(offered().await);
     })?;
     answered
@@ -115,11 +111,14 @@ async fn offered() -> Result<Devices, Error> {
         .await
         .map_err(refusal)?;
     tells_the_pointer(&cast).await?;
+    takes_direct_input(&desktop)?;
     let devices = desktop.available_device_types().await.map_err(refusal)?;
     Ok(allowed_devices(devices))
 }
 
-fn on_own_thread(work: impl Future<Output = ()> + Send + 'static) -> Result<(), Error> {
+fn on_own_thread<F: Future<Output = ()>>(
+    work: impl FnOnce() -> F + Send + 'static,
+) -> Result<(), Error> {
     std::thread::Builder::new()
         .name("haex-desktop-portal".into())
         .spawn(move || {
@@ -127,7 +126,7 @@ fn on_own_thread(work: impl Future<Output = ()> + Send + 'static) -> Result<(), 
                 .enable_all()
                 .build();
             match runtime {
-                Ok(runtime) => runtime.block_on(work),
+                Ok(runtime) => runtime.block_on(work()),
                 Err(error) => tracing::warn!(%error, "no runtime for the portal"),
             }
         })
@@ -143,6 +142,15 @@ async fn tells_the_pointer(cast: &Screencast) -> Result<(), Error> {
     }
     Err(Error::Unsupported {
         reason: "this desktop does not tell where the pointer is".into(),
+    })
+}
+
+fn takes_direct_input(desktop: &RemoteDesktop) -> Result<(), Error> {
+    if desktop.version() >= 2 {
+        return Ok(());
+    }
+    Err(Error::Unsupported {
+        reason: "this desktop's portal is too old for direct input".into(),
     })
 }
 
@@ -164,7 +172,9 @@ fn refusal(error: ashpd::Error) -> Error {
 }
 
 struct Desk {
-    desktop: RemoteDesktop,
+    /// The session needs it.
+    _desktop: RemoteDesktop,
+    direct: Direct,
     session: Session<RemoteDesktop>,
 }
 
@@ -179,6 +189,7 @@ impl Desk {
             .await
             .map_err(refusal)?;
         tells_the_pointer(&cast).await?;
+        takes_direct_input(&desktop)?;
 
         let session = desktop
             .create_session(Default::default())
@@ -213,9 +224,11 @@ impl Desk {
             .map(|(index, stream)| Shared {
                 node: stream.pipe_wire_node_id(),
                 name: format!("{}", index + 1),
-                size: stream
-                    .size()
-                    .filter(|(width, height)| *width > 0 && *height > 0),
+                place: Place {
+                    name: stream.mapping_id().map(Into::into),
+                    position: stream.position(),
+                    only: started.streams().len() == 1,
+                },
             })
             .collect();
         if screens.is_empty() {
@@ -228,88 +241,69 @@ impl Desk {
             .open_pipe_wire_remote(&session, Default::default())
             .await
             .map_err(refusal)?;
+        let socket = desktop
+            .connect_to_eis(&session, Default::default())
+            .await
+            .map_err(refusal)?;
+        let wanted = allowed_devices(started.devices());
+        let direct = Direct::open(socket, wanted).await?;
+        let offered = direct.devices();
         let allowed = Allowed {
             screens,
-            devices: allowed_devices(started.devices()),
+            devices: Devices {
+                pointer: wanted.pointer && offered.pointer,
+                keyboard: wanted.keyboard && offered.keyboard,
+            },
             remote,
             restore_token: started.restore_token().map(Into::into),
         };
-        Ok((Self { desktop, session }, allowed))
-    }
-
-    /// One after the other: a release never overtakes the press before it.
-    async fn serve(
-        &self,
-        mut inputs: mpsc::UnboundedReceiver<(Input, oneshot::Sender<Result<(), Error>>)>,
-    ) {
-        while let Some((input, taken)) = inputs.recv().await {
-            let _ = taken.send(self.input(input).await.map_err(refusal));
-        }
-    }
-
-    async fn input(&self, input: Input) -> Result<(), ashpd::Error> {
-        let (desktop, session) = (&self.desktop, &self.session);
-        let state = |press| match press {
-            Press::Down => KeyState::Pressed,
-            Press::Up => KeyState::Released,
+        let desk = Self {
+            _desktop: desktop,
+            direct,
+            session,
         };
-        match input {
-            Input::Move { node, x, y } => {
-                let options = Default::default();
-                desktop
-                    .notify_pointer_motion_absolute(session, node, x, y, options)
-                    .await
-            }
-            Input::Button(button, press) => {
-                // BTN_LEFT, BTN_RIGHT and BTN_MIDDLE of the kernel.
-                let code = match button {
-                    Button::Left => 0x110,
-                    Button::Right => 0x111,
-                    Button::Middle => 0x112,
+        Ok((desk, allowed))
+    }
+}
+
+/// One after the other: a release never overtakes the press before it. An error means that the system ended the way in.
+async fn serve(
+    direct: &mut Direct,
+    mut inputs: mpsc::UnboundedReceiver<(Input, oneshot::Sender<Result<(), Error>>)>,
+) -> Result<(), Error> {
+    loop {
+        tokio::select! {
+            heard = direct.next() => heard?,
+            input = inputs.recv() => {
+                let Some((input, taken)) = input else {
+                    return Ok(());
                 };
-                desktop
-                    .notify_pointer_button(session, code, state(press), Default::default())
-                    .await
-            }
-            Input::Scroll { right, down } => {
-                for (axis, steps) in [(Axis::Vertical, down), (Axis::Horizontal, right)] {
-                    if steps != 0 {
-                        desktop
-                            .notify_pointer_axis_discrete(session, axis, steps, Default::default())
-                            .await?;
-                    }
-                }
-                Ok(())
-            }
-            Input::Key(symbol, press) => {
-                desktop
-                    .notify_keyboard_keysym(session, symbol, state(press), Default::default())
-                    .await
+                let _ = taken.send(direct.input(input).await?);
             }
         }
     }
+}
 
-    /// Returns when the sharing has ended.
-    async fn watch(&self, watch: &Watch) {
-        let mut locks = lock_reports().await.unwrap_or_else(|error| {
-            tracing::warn!(%error, "a locked screen will not be noticed");
-            futures_util::stream::pending().boxed()
-        });
-        let closed = async {
-            match self.session.receive_closed().await {
-                Ok(closed) => drop(std::pin::pin!(closed).next().await),
-                Err(error) => {
-                    tracing::warn!(%error, "the end of the sharing is only seen in the stream");
-                    std::future::pending().await
-                }
+/// Returns when the sharing has ended.
+async fn watch_sharing(session: &Session<RemoteDesktop>, watch: &Watch) {
+    let mut locks = lock_reports().await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "a locked screen will not be noticed");
+        futures_util::stream::pending().boxed()
+    });
+    let closed = async {
+        match session.receive_closed().await {
+            Ok(closed) => drop(std::pin::pin!(closed).next().await),
+            Err(error) => {
+                tracing::warn!(%error, "the end of the sharing is only seen in the stream");
+                std::future::pending().await
             }
-        };
-        let mut closed = std::pin::pin!(closed);
-        loop {
-            tokio::select! {
-                () = &mut closed => return watch.sharing_ended(),
-                Some(locked) = locks.next() => watch.locked(locked),
-            }
+        }
+    };
+    let mut closed = std::pin::pin!(closed);
+    loop {
+        tokio::select! {
+            () = &mut closed => return watch.sharing_ended(),
+            Some(locked) = locks.next() => watch.locked(locked),
         }
     }
 }

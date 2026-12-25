@@ -32,6 +32,7 @@
           ]
           ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             # The `pipewire` crate generates its bindings with clang.
+            pkgs.libxkbcommon
             pkgs.pipewire
             pkgs.pkg-config
             pkgs.rustPlatform.bindgenHook

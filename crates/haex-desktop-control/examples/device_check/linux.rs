@@ -23,6 +23,16 @@ const MARKS: [u32; 5] = [0xff_00_ff, 0x00_ff_ff, 0xff_80_00, 0x00_ff_00, 0x40_00
 const HALF: u32 = 20;
 const TEXT: &str = "Grüße, ß € {[()]} Łódź я 😀 The End.";
 
+/// Asks for the parts that type a lot. They are refused on a real desktop: such a test once brought one down.
+const STRESS: &str = "--stress-in-a-virtual-machine";
+
+fn in_a_virtual_machine() -> bool {
+    std::process::Command::new("systemd-detect-virt")
+        .args(["--vm", "--quiet"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// What reached the window.
 #[derive(Default)]
 struct Seen {
@@ -170,6 +180,10 @@ impl ApplicationHandler<Order> for App {
 }
 
 pub fn main() -> Result<(), Failure> {
+    let stress = std::env::args().any(|argument| argument == STRESS);
+    if stress && !in_a_virtual_machine() {
+        return Err("the stress test runs only in a virtual machine".into());
+    }
     let events = EventLoop::<Order>::with_user_event().build()?;
     let window = events.create_proxy();
     let seen = Shared::default();
@@ -181,7 +195,7 @@ pub fn main() -> Result<(), Failure> {
                 return;
             }
             let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-            if let Err(error) = runtime.block_on(check(&seen, &window)) {
+            if let Err(error) = runtime.block_on(check(&seen, &window, stress)) {
                 println!("ended early: {error}");
             }
             let _ = window.send_event(Order::End);
@@ -263,7 +277,7 @@ async fn act(
     }
 }
 
-async fn check(seen: &Shared, window: &EventLoopProxy<Order>) -> Result<(), Failure> {
+async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> Result<(), Failure> {
     let backend = system()?;
     println!("abilities: {:?}", backend.abilities().await);
     let access = backend.access(AccessOptions::default()).await?;
@@ -291,7 +305,12 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>) -> Result<(), Fail
     clicks(seen, &session, first.id, &points).await?;
     others(seen, &session, first.id, &points).await?;
     text(seen, &session).await?;
-    let session = stops(seen, session).await?;
+    let session = if stress {
+        long_text(seen, &session).await?;
+        stops(seen, session).await?
+    } else {
+        session
+    };
     user(seen, window, &session, screen).await?;
     session.end().await;
     Ok(())
@@ -385,6 +404,10 @@ async fn text(seen: &Shared, session: &Session) -> Result<(), Failure> {
     pause(500).await;
     let got = lock(seen).text.clone();
     println!("text complete: {}, {took:?}, got {got:?}", got == TEXT);
+    Ok(())
+}
+
+async fn long_text(seen: &Shared, session: &Session) -> Result<(), Failure> {
     lock(seen).text.clear();
     let long = "abcdefghij".repeat(100);
     act(seen, session, &[Step::Type { text: long.clone() }], None).await?;

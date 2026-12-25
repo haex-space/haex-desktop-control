@@ -1,11 +1,66 @@
-//! Keys as key symbols. So a text arrives whatever layout the keyboard has.
+//! Which key of the user's keyboard stands for a named key or a character of a shortcut.
 
+use std::collections::HashMap;
+
+use xkbcommon::xkb;
 use xkeysym::{Keysym, key};
 
 use crate::error::Error;
 use crate::types::Key;
 
-pub(super) fn symbol(what: Key) -> Result<i32, Error> {
+/// The kernel counts its keys from 0, X from 8.
+const OFFSET: u32 = 8;
+
+/// The keys that write something without another key, in every layout the user has.
+pub(super) struct KeyTable(HashMap<(u32, u32), u32>);
+
+impl KeyTable {
+    /// Reads a keyboard as the system describes it, with a zero at the end.
+    pub(super) fn parse(text: &[u8]) -> Result<Self, Error> {
+        let text = text.split(|byte| *byte == 0).next().unwrap_or_default();
+        let text = std::str::from_utf8(text).map_err(Error::system)?;
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_string(&context, text.to_owned(), format, flags);
+        let keymap = keymap.ok_or_else(|| Error::system("the keyboard's table is not valid"))?;
+        let mut keys = HashMap::new();
+        for code in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
+            for layout in 0..keymap.num_layouts_for_key(code.into()) {
+                if let [symbol] = keymap.key_get_syms_by_level(code.into(), layout, 0) {
+                    let code = code.saturating_sub(OFFSET);
+                    keys.entry((layout, symbol.raw())).or_insert(code);
+                }
+            }
+        }
+        Ok(Self(keys))
+    }
+
+    /// The key in this layout. Keys that are the same in all layouts are often only in the first.
+    pub(super) fn find(&self, what: Key, layout: u32) -> Result<u32, Error> {
+        // In a shortcut, S is the key with the S on it.
+        let what = match what {
+            Key::Character(character) => {
+                let mut small = character.to_lowercase();
+                Key::Character(
+                    small
+                        .next()
+                        .filter(|_| small.next().is_none())
+                        .unwrap_or(character),
+                )
+            }
+            what => what,
+        };
+        let symbol = symbol(what)?;
+        let find = |layout| self.0.get(&(layout, symbol)).copied();
+        find(layout).or_else(|| find(0)).ok_or_else(|| Error::InvalidStep {
+            what: format!(
+                "the user's keyboard has no key of its own for {what:?}: type it as text, or name the keys that write it"
+            ),
+        })
+    }
+}
+
+fn symbol(what: Key) -> Result<u32, Error> {
     let symbol = match what {
         // Enter, tab and the like have names of their own.
         Key::Character(character) if character.is_control() => key::NoSymbol,
@@ -40,37 +95,68 @@ pub(super) fn symbol(what: Key) -> Result<i32, Error> {
             what: "a character that no key can write".into(),
         });
     }
-    i32::try_from(symbol).map_err(Error::system)
+    Ok(symbol)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    /// As GTK names them, with which the text arrived complete on COSMIC (spec 126 of haex-vault, research R5).
+    /// A keyboard with two layouts. In the second, y and z are swapped.
+    pub(in crate::wayland) const KEYBOARD: &str = r#"
+xkb_keymap {
+  xkb_keycodes { minimum = 8; maximum = 255;
+    <ESC> = 9; <AE01> = 10; <AD06> = 29; <LCTL> = 37; <AC02> = 39; <AB01> = 52; };
+  xkb_types {
+    type "ONE_LEVEL" { modifiers = none; level_name[1] = "Any"; };
+    type "TWO_LEVEL" { modifiers = Shift; map[Shift] = 2; level_name[1] = "Base"; level_name[2] = "Shift"; };
+    type "ALPHABETIC" { modifiers = Shift; map[Shift] = 2; level_name[1] = "Base"; level_name[2] = "Caps"; };
+  };
+  xkb_compatibility { };
+  xkb_symbols {
+    key <ESC> { [ Escape ] };
+    key <LCTL> { [ Control_L ] };
+    key <AE01> { [ 1, exclam ] };
+    key <AC02> { [ s, S ] };
+    key <AD06> { symbols[1] = [ y, Y ], symbols[2] = [ z, Z ] };
+    key <AB01> { symbols[1] = [ z, Z ], symbols[2] = [ y, Y ] };
+  };
+};
+"#;
+
     #[test]
-    fn characters_have_the_symbols_that_arrived() {
-        for (character, expected) in [
-            ('a', 0x61),
-            ('ß', 0xdf),
-            ('€', 0x20ac),
-            ('Ł', 0x1a3),
-            ('ź', 0x1bc),
-            ('я', 0x6d1),
-            ('😀', 0x0101_f600),
+    fn a_key_is_found_in_the_layout_in_use() {
+        let keys = KeyTable::parse(KEYBOARD.as_bytes()).unwrap();
+        for (key, layout, expected) in [
+            (Key::Character('y'), 0, 21),
+            (Key::Character('y'), 1, 44),
+            (Key::Character('S'), 0, 31),
+            (Key::Escape, 1, 1),
+            (Key::Control, 0, 29),
         ] {
-            let symbol = symbol(Key::Character(character));
-            assert_eq!(symbol, Ok(expected), "{character}");
+            assert_eq!(keys.find(key, layout), Ok(expected), "{key:?} {layout}");
         }
-        assert_eq!(symbol(Key::Function(12)), Ok(0xffc9));
     }
 
     #[test]
     fn what_no_key_writes_is_refused() {
-        let nothing = symbol(Key::Character('\u{0}'));
-        assert!(
-            matches!(nothing, Err(Error::InvalidStep { .. })),
-            "{nothing:?}"
-        );
+        let keys = KeyTable::parse(KEYBOARD.as_bytes()).unwrap();
+        for key in [
+            Key::Character('!'),
+            Key::Character('😀'),
+            Key::Character('\u{0}'),
+            Key::Function(12),
+        ] {
+            let found = keys.find(key, 0);
+            assert!(
+                matches!(found, Err(Error::InvalidStep { .. })),
+                "{key:?}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_broken_table_is_refused() {
+        assert!(KeyTable::parse(b"nonsense").is_err());
     }
 }

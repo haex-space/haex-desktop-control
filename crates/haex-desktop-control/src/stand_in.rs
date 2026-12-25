@@ -22,7 +22,7 @@ pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 600;
 
 /// What reached the screen. Lost movements are not in it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     /// The pointer moved there.
     Moved(f64, f64),
@@ -30,6 +30,8 @@ pub enum Input {
     Button(Button, Press),
     /// A key.
     Key(Key, Press),
+    /// A piece of text.
+    Text(String),
     /// The wheel, right and down.
     Scrolled(i32, i32),
 }
@@ -225,7 +227,7 @@ impl StandIn {
     fn take(&self, input: Input) {
         let due: Vec<Interference> = {
             let mut world = self.world();
-            world.apply(input);
+            world.apply(&input);
             world.inputs.push(input);
             let count = world.inputs.len();
             let script = std::mem::take(&mut world.script);
@@ -247,8 +249,8 @@ impl World {
         self.next
     }
 
-    fn apply(&mut self, input: Input) {
-        match input {
+    fn apply(&mut self, input: &Input) {
+        match *input {
             Input::Moved(x, y) => self.pointer = (x, y),
             Input::Button(button, Press::Down) => {
                 self.held_buttons.insert(button);
@@ -274,6 +276,11 @@ impl World {
             }
             Input::Key(key, Press::Up) => {
                 self.held_keys.remove(&key);
+            }
+            Input::Text(ref text) => {
+                for character in text.chars() {
+                    self.write(Key::Character(character));
+                }
             }
             Input::Scrolled(..) => {}
         }
@@ -444,6 +451,12 @@ impl Screen for StandIn {
     async fn scroll(&mut self, right: i32, down: i32) -> Result<(), Error> {
         self.answer().await;
         self.take(Input::Scrolled(right, down));
+        Ok(())
+    }
+
+    async fn type_text(&mut self, text: &str) -> Result<(), Error> {
+        self.answer().await;
+        self.take(Input::Text(text.into()));
         Ok(())
     }
 

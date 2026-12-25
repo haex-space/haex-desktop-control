@@ -1,0 +1,208 @@
+//! Against a system's side in memory. Nothing here touches a desktop.
+
+use std::io::Write;
+use std::os::fd::AsFd;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use reis::eis;
+use reis::handshake::EisHandshaker;
+use reis::request::{DeviceCapability as Can, EisRequest, EisRequestConverter};
+
+use super::super::keys::tests::KEYBOARD;
+use super::*;
+
+#[derive(Debug, PartialEq)]
+enum Got {
+    Moved(f32, f32),
+    Button(u32, bool),
+    Scrolled(i32, i32),
+    Key(u32, bool),
+    Text(String),
+}
+
+/// A system with two screens, the right one smaller. It ends when it has got as many inputs as it should.
+fn serve(socket: UnixStream, with_text: bool, until: usize, got: &Sender<Got>) {
+    let context = eis::Context::new(socket).unwrap();
+    let mut greeter = EisHandshaker::new(&context, 1);
+    context.flush().unwrap();
+    let mut converter: Option<EisRequestConverter> = None;
+    let mut keymap = tempfile::tempfile().unwrap();
+    keymap.write_all(KEYBOARD.as_bytes()).unwrap();
+    keymap.write_all(&[0]).unwrap();
+    let mut count = 0;
+    while count < until {
+        std::thread::sleep(Duration::from_millis(1));
+        match context.read() {
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return,
+            read => drop(read.unwrap()),
+        }
+        while let Some(PendingRequestResult::Request(request)) = context.pending_request() {
+            let Some(converter) = &mut converter else {
+                if let Some(greeting) = greeter.handle_request(request).unwrap() {
+                    let new = EisRequestConverter::new(&context, greeting, 1);
+                    let mut all = Can::PointerAbsolute | Can::Button | Can::Scroll | Can::Keyboard;
+                    if with_text {
+                        all |= Can::Text;
+                    }
+                    let _ = new.handle().add_seat(Some("default"), all);
+                    converter = Some(new);
+                }
+                continue;
+            };
+            converter.handle_request(request).unwrap();
+            while let Some(request) = converter.next_request() {
+                let input = match request {
+                    EisRequest::Bind(bind) => {
+                        let kind = eis::device::DeviceType::Virtual;
+                        let mouse = Can::PointerAbsolute | Can::Button | Can::Scroll;
+                        let mouse = bind.seat.add_device(Some("mouse"), kind, mouse, |mouse| {
+                            let device = mouse.device();
+                            device.region_mapping_id("left");
+                            device.region(0, 0, 1000, 500, 2.0);
+                            device.region_mapping_id("right");
+                            device.region(1000, 0, 400, 300, 1.0);
+                        });
+                        mouse.resumed();
+                        let keyboard = Can::Keyboard.into();
+                        let add = |keyboard: &reis::request::Device| {
+                            let keys = keyboard.interface::<eis::Keyboard>().unwrap();
+                            let size = KEYBOARD.len() as u32 + 1;
+                            keys.keymap(eis::keyboard::KeymapType::Xkb, size, keymap.as_fd());
+                        };
+                        bind.seat
+                            .add_device(Some("keys"), kind, keyboard, add)
+                            .resumed();
+                        if with_text {
+                            let text = Can::Text.into();
+                            bind.seat
+                                .add_device(Some("text"), kind, text, |_| {})
+                                .resumed();
+                        }
+                        continue;
+                    }
+                    EisRequest::PointerMotionAbsolute(to) => {
+                        Got::Moved(to.dx_absolute, to.dy_absolute)
+                    }
+                    EisRequest::Button(button) => Got::Button(
+                        button.button,
+                        button.state == eis::button::ButtonState::Press,
+                    ),
+                    EisRequest::ScrollDiscrete(by) => Got::Scrolled(by.discrete_dx, by.discrete_dy),
+                    EisRequest::KeyboardKey(key) => {
+                        Got::Key(key.key, key.state == eis::keyboard::KeyState::Press)
+                    }
+                    EisRequest::TextUtf8(text) => Got::Text(text.text),
+                    _ => continue,
+                };
+                count += 1;
+                got.send(input).unwrap();
+            }
+        }
+        context.flush().unwrap();
+    }
+}
+
+const ALL: Devices = Devices {
+    pointer: true,
+    keyboard: true,
+};
+
+async fn connect(with_text: bool, until: usize) -> (Direct, Receiver<Got>) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (send, got) = channel();
+    std::thread::spawn(move || serve(theirs, with_text, until, &send));
+    let direct = Direct::open(ours.into(), ALL).await.unwrap();
+    (direct, got)
+}
+
+fn screen(name: Option<&str>, position: Option<(i32, i32)>) -> Place {
+    Place {
+        name: name.map(Into::into),
+        position,
+        only: false,
+    }
+}
+
+async fn send(direct: &mut Direct, input: Input) -> Result<(), Error> {
+    tokio::time::timeout(Duration::from_secs(5), direct.input(input))
+        .await
+        .expect("an answer")
+        .expect("a connection")
+}
+
+#[tokio::test]
+async fn everything_arrives_in_its_order() {
+    let (mut direct, got) = connect(true, usize::MAX).await;
+    assert_eq!(direct.devices(), ALL);
+    let (x, y) = (0.5, 0.5);
+    let to = screen(Some("right"), None);
+    let by_position = screen(None, Some((0, 0)));
+    for input in [
+        Input::Move { to, x, y },
+        Input::Move {
+            to: by_position,
+            x,
+            y,
+        },
+        Input::Button(Button::Left, Press::Down),
+        Input::Button(Button::Left, Press::Up),
+        Input::Scroll { right: 2, down: -3 },
+        Input::Key(Key::Control, Press::Down),
+        Input::Key(Key::Character('s'), Press::Down),
+        Input::Key(Key::Character('s'), Press::Up),
+        Input::Key(Key::Control, Press::Up),
+        Input::Text("Grüße, я 😀".into()),
+        Input::Text("und mehr".into()),
+    ] {
+        send(&mut direct, input).await.unwrap();
+    }
+    // Each input was answered, so all of them must be there by now.
+    let got: Vec<Got> = got.try_iter().collect();
+    let expected = [
+        Got::Moved(1200.0, 150.0),
+        Got::Moved(500.0, 250.0),
+        Got::Button(0x110, true),
+        Got::Button(0x110, false),
+        Got::Scrolled(240, -360),
+        Got::Key(29, true),
+        Got::Key(31, true),
+        Got::Key(31, false),
+        Got::Key(29, false),
+        Got::Text("Grüße, я 😀".into()),
+        Got::Text("und mehr".into()),
+    ];
+    assert_eq!(got, expected);
+}
+
+#[tokio::test]
+async fn what_cannot_be_done_is_said_and_the_connection_goes_on() {
+    let (mut direct, got) = connect(true, usize::MAX).await;
+    let to = screen(Some("unknown"), None);
+    let nowhere = Input::Move { to, x: 0.5, y: 0.5 };
+    assert!(send(&mut direct, nowhere).await.is_err());
+    let no_key = Input::Key(Key::Character('я'), Press::Down);
+    assert!(send(&mut direct, no_key).await.is_err());
+    send(&mut direct, Input::Text("on".into())).await.unwrap();
+    assert_eq!(got.try_iter().collect::<Vec<_>>(), [Got::Text("on".into())]);
+}
+
+#[tokio::test]
+async fn a_system_that_takes_no_text_offers_no_keyboard() {
+    let (mut direct, _got) = connect(false, usize::MAX).await;
+    let devices = direct.devices();
+    assert!(devices.pointer && !devices.keyboard, "{devices:?}");
+    let text = send(&mut direct, Input::Text("no".into())).await;
+    assert!(matches!(text, Err(Error::Unsupported { .. })), "{text:?}");
+}
+
+#[tokio::test]
+async fn the_end_of_the_connection_is_noticed() {
+    let (mut direct, _got) = connect(true, 1).await;
+    let mut ended = false;
+    for _ in 0..2 {
+        let input = direct.input(Input::Text("last".into()));
+        let result = tokio::time::timeout(Duration::from_secs(5), input).await;
+        ended |= result.expect("no hanging").is_err();
+    }
+    assert!(ended);
+}

@@ -1,5 +1,6 @@
 //! Linux with Wayland: the desktop's portal asks the user, takes the input and shares the screen through PipeWire.
 
+mod direct;
 mod keys;
 mod portal;
 mod stream;
@@ -18,7 +19,8 @@ use crate::types::{
     Abilities, AccessOptions, Button, Element, ElementId, Key, Position, ScreenId, ScreenInfo,
     WindowId,
 };
-use portal::{Input, Portal};
+use direct::Input;
+use portal::Portal;
 use stream::{Feed, Streams};
 use watch::Watch;
 
@@ -55,7 +57,7 @@ impl Backend for Wayland {
 }
 
 /// What the user allowed to operate.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Devices {
     pointer: bool,
     keyboard: bool,
@@ -65,8 +67,16 @@ struct Devices {
 struct Shared {
     node: u32,
     name: String,
-    /// In the units in which the portal takes positions. They need not be pixels.
-    size: Option<(i32, i32)>,
+    place: Place,
+}
+
+/// By what the system's input service knows a screen.
+#[derive(Debug, Clone)]
+struct Place {
+    name: Option<String>,
+    position: Option<(i32, i32)>,
+    /// It is the only one the user shared.
+    only: bool,
 }
 
 fn abilities(devices: Devices) -> Abilities {
@@ -139,13 +149,11 @@ impl Screen for Access {
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
         let feed = self.feed(to.screen)?;
-        let shared = &self.screens[to.screen.0 as usize];
         let (width, height) = feed.size_now().unwrap_or((1, 1));
-        let (wide, high) = shared.size.unwrap_or((width as i32, height as i32));
         let input = Input::Move {
-            node: shared.node,
-            x: to.x * f64::from(wide) / f64::from(width),
-            y: to.y * f64::from(high) / f64::from(height),
+            to: self.screens[to.screen.0 as usize].place.clone(),
+            x: to.x / f64::from(width),
+            y: to.y / f64::from(height),
         };
         self.watch.sent(Instant::now(), to);
         self.portal.send(input).await
@@ -164,9 +172,11 @@ impl Screen for Access {
     }
 
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error> {
-        self.portal
-            .send(Input::Key(keys::symbol(key)?, press))
-            .await
+        self.portal.send(Input::Key(key, press)).await
+    }
+
+    async fn type_text(&mut self, text: &str) -> Result<(), Error> {
+        self.portal.send(Input::Text(text.into())).await
     }
 
     async fn press_element(&mut self, _element: ElementId) -> Result<(), Error> {

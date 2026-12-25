@@ -23,9 +23,17 @@ const MOVES: u32 = 3;
 const ARRIVAL: Duration = Duration::from_millis(100);
 /// How long the system may take to release one key before it is given up.
 const RELEASE: Duration = Duration::from_millis(200);
-/// Between two clicks of a double click, and between two movements of a drag.
+/// Between two clicks of a double click, two movements of a drag, and two presses of keys.
 const BETWEEN: Duration = Duration::from_millis(20);
 const DRAG_MOVES: u32 = 10;
+/// A text goes in pieces of this many characters, with a pause after each, and a series has at most so many pieces.
+///
+/// For every piece a desktop may send the window a new keyboard layout, as open files. A window that does not take them
+/// piles them up, and past the limit of the user (often 1024) every program that sends files fails, also the desktop's
+/// own. That happened on COSMIC with 1000 characters sent one by one. A stop comes at most one piece late.
+const PIECE: usize = 50;
+const BETWEEN_PIECES: Duration = Duration::from_millis(50);
+const MOST_PIECES: usize = 300;
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// The steps are done; whether they changed something is worth no longer wait.
 const LAST_LOOK: Duration = Duration::from_secs(1);
@@ -35,6 +43,66 @@ const BETWEEN_LOOKS: Duration = Duration::from_millis(100);
 enum Held {
     Key(Key),
     Button(Button),
+}
+
+/// A part of a text that goes to the system in one go.
+#[derive(Debug, PartialEq, Eq)]
+enum Piece {
+    Text(String),
+    Key(Key),
+}
+
+fn pieces(text: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut plain = String::new();
+    let mut length = 0;
+    // Windows writes its line ends with two characters, which would press enter twice.
+    for character in text.replace("\r\n", "\n").chars() {
+        let key = match character {
+            '\n' | '\r' => Some(Key::Enter),
+            '\t' => Some(Key::Tab),
+            _ => None,
+        };
+        if (key.is_some() || length == PIECE) && length > 0 {
+            pieces.push(Piece::Text(std::mem::take(&mut plain)));
+            length = 0;
+        }
+        match key {
+            Some(key) => pieces.push(Piece::Key(key)),
+            None => {
+                plain.push(character);
+                length += 1;
+            }
+        }
+    }
+    if length > 0 {
+        pieces.push(Piece::Text(plain));
+    }
+    pieces
+}
+
+/// Before the first step, so that no half of a text is written.
+fn check_texts(steps: &[Step]) -> Result<(), Error> {
+    let mut count = 0;
+    for step in steps {
+        let Step::Type { text } = step else { continue };
+        let written = |character: &char| matches!(character, '\n' | '\r' | '\t');
+        if text.chars().any(|one| one.is_control() && !written(&one)) {
+            return Err(Error::InvalidStep {
+                what: "a character that no key can write".into(),
+            });
+        }
+        count += pieces(text).len();
+    }
+    if count > MOST_PIECES {
+        return Err(Error::InvalidStep {
+            what: format!(
+                "too much text at once: {count} pieces, {MOST_PIECES} are allowed. A piece has up to {PIECE} \
+                 characters, a line end or a tab is one of its own. Look whether the text arrives, then go on"
+            ),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) struct Hands {
@@ -116,6 +184,13 @@ impl Hands {
 
     pub(crate) async fn run(&mut self, steps: &[Step], picture: Option<PictureId>) -> Report {
         let turn = self.begin_turn();
+        if let Err(error) = check_texts(steps) {
+            return Report {
+                done: 0,
+                failed: Some(Failure { step: 0, error }),
+                changed: None,
+            };
+        }
         let mut done = 0;
         let mut failed = None;
         for step in steps {
@@ -177,15 +252,18 @@ impl Hands {
                 self.screen.scroll(*right, *down).await?;
             }
             Step::Type { text } => {
-                // Windows writes its line ends with two characters, which would press enter twice.
-                for character in text.replace("\r\n", "\n").chars() {
-                    let key = match character {
-                        '\n' | '\r' => Key::Enter,
-                        '\t' => Key::Tab,
-                        character => Key::Character(character),
-                    };
-                    self.press(Held::Key(key)).await?;
-                    self.release(Held::Key(key)).await?;
+                for piece in pieces(text) {
+                    match piece {
+                        Piece::Text(text) => {
+                            self.may_act().await?;
+                            self.screen.type_text(&text).await?;
+                        }
+                        Piece::Key(key) => {
+                            self.press(Held::Key(key)).await?;
+                            self.release(Held::Key(key)).await?;
+                        }
+                    }
+                    sleep(BETWEEN_PIECES).await;
                 }
             }
             Step::Keys { keys } => self.keys(keys).await?,
@@ -223,6 +301,7 @@ impl Hands {
         for key in keys.iter().rev() {
             self.release(Held::Key(*key)).await?;
         }
+        sleep(BETWEEN).await;
         Ok(())
     }
 

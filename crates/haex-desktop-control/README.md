@@ -3,8 +3,9 @@
 Lets a program see the screen and operate pointer and keyboard, with a stop that works. It knows no model, no provider and no
 approvals: those are the business of the program that uses it.
 
-**State**: the rules and a stand-in for tests. The first system, Linux with Wayland, comes next; until then `system()` answers
-`unsupported`.
+**State**: the rules, a stand-in for tests, and Linux with Wayland, tried on COSMIC only. It needs a portal that opens the
+direct way for input (`ConnectToEIS`); without `ei_text` there is no keyboard. Elements cannot be listed yet. On every other
+system `system()` answers `Unsupported`.
 
 ## Use
 
@@ -31,9 +32,11 @@ when the test says so.
 
 - **One session per device**, also between programs. A crash frees the device. `device_state()` tells a program that does not
   own the session whether an agent is at work.
-- **A stop holds.** `stop` works from any thread and never waits. It is checked before every single input, also between two
-  characters, and what is held is released. The same happens when the session is dropped, when nobody waits for a series any
+- **A stop holds.** `stop` works from any thread and never waits. It is checked before every single input, and what
+  is held is released. A text goes in pieces of 50 characters, so at most one piece follows a stop. The same happens when the session is dropped, when nobody waits for a series any
   more, and when the calling program hangs for 5 seconds.
+- **Typing cannot flood the desktop.** There is a pause after every piece of a text and every shortcut, and a series may have
+  300 pieces at most; more is refused before anything is written.
 - **A question to the user holds the agent back.** While any program has a `DeviceHold`, no session gets anything through.
 - **A position belongs to a picture.** It must be the last one, and the place must still look as it did there.
 - **A click needs a pointer that arrived.** Otherwise nothing is pressed.
@@ -41,7 +44,8 @@ when the test says so.
 - **The value of a password field is never handed out**, provided the system marks the field as one.
 - **No picture and no typed text is written** to a disk or a log. `Debug` shows sizes only.
 
-What it does not guarantee: a program in a sandbox with a runtime directory of its own does not see the sessions of others.
+What it does not guarantee: many long series in a row, typed into a window that hangs, can still pile up on some desktops. Look
+whether a text arrived before you send the next. And a program in a sandbox with a runtime directory of its own does not see the sessions of others.
 
 ## License
 

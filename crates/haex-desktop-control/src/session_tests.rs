@@ -42,10 +42,11 @@ impl Desk {
 }
 
 /// Long enough that no test sees its end.
-fn long_text() -> Vec<Step> {
-    vec![Step::Type {
-        text: "x".repeat(2_000_000),
-    }]
+fn long_series() -> Vec<Step> {
+    let step = Step::Keys {
+        keys: vec![Key::Character('x')],
+    };
+    vec![step; 10_000]
 }
 
 /// The system stops answering with a key down, so that a series hangs in the middle.
@@ -72,20 +73,20 @@ async fn the_second_session_is_refused_and_gets_its_screen_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_from_another_thread_ends_a_long_text() {
+async fn a_stop_from_another_thread_ends_a_long_series() {
     let desk = desk();
     let session = desk.session().await;
     let mut events = session.events();
     let stopper = session.stopper();
     let (stopped, when) = std::sync::mpsc::channel();
-    desk.screen.after_inputs(1000, move |screen| {
+    desk.screen.after_inputs(20, move |screen| {
         let screen = screen.clone();
         std::thread::spawn(move || {
             stopper.stop();
             let _ = stopped.send((Instant::now(), screen.inputs().len()));
         });
     });
-    let report = session.run(&long_text(), None).await;
+    let report = session.run(&long_series(), None).await;
     let answered = Instant::now();
     assert_eq!(error(&report), Some("stopped"));
     let (stopped, before) = when.recv().expect("it was stopped");
@@ -100,7 +101,7 @@ async fn a_stop_from_another_thread_ends_a_long_text() {
     assert!(!desk.screen.holds_anything());
     assert_eq!(events.recv().await, Ok(Event::Stopped));
     assert_eq!(
-        error(&session.run(&long_text(), None).await),
+        error(&session.run(&long_series(), None).await),
         Some("stopped")
     );
     assert_eq!(
@@ -121,7 +122,7 @@ async fn a_stop_does_not_wait_for_a_system_that_hangs() {
             stopper.stop();
         });
     });
-    let report = session.run(&long_text(), None).await;
+    let report = session.run(&long_series(), None).await;
     assert_eq!(error(&report), Some("stopped"));
     let access = session.end().await;
     assert!(
@@ -137,7 +138,7 @@ async fn a_pause_lets_nothing_through_until_the_resume() {
     let mut events = session.events();
     desk.screen
         .after_inputs(5, |screen| screen.user_moves(1.0, 1.0));
-    let report = session.run(&long_text(), None).await;
+    let report = session.run(&long_series(), None).await;
     assert_eq!(error(&report), Some("paused"));
     assert!(!desk.screen.holds_anything());
     assert_eq!(events.recv().await, Ok(Event::UserMoved));
@@ -174,7 +175,7 @@ async fn a_dropped_session_releases_and_frees_the_device() {
     let told = held.clone();
     desk.screen.after_inputs(1, move |_| told.notify_one());
     {
-        let text = long_text();
+        let text = long_series();
         tokio::select! {
             _ = session.run(&text, None) => panic!("the text is too short"),
             () = held.notified() => {}
@@ -189,7 +190,7 @@ async fn a_dropped_session_releases_and_frees_the_device() {
 async fn a_series_nobody_waits_for_ends_and_the_session_goes_on() {
     let desk = desk();
     let session = desk.session().await;
-    let text = long_text();
+    let text = long_series();
     let given_up = tokio::time::timeout(Duration::from_millis(50), session.run(&text, None)).await;
     assert!(given_up.is_err(), "the text is too short: {given_up:?}");
     let enter = [Step::Keys {
@@ -216,7 +217,7 @@ async fn a_caller_that_hangs_loses_the_screen() {
     };
     let session = Session::start(desk.screen.screen(), options).await;
     let session = session.expect("the device is free");
-    let text = long_text();
+    let text = long_series();
     let mut run = std::pin::pin!(session.run(&text, None));
     let begun = tokio::time::timeout(Duration::from_millis(50), run.as_mut()).await;
     assert!(begun.is_err(), "the text is too short: {begun:?}");
@@ -237,7 +238,7 @@ async fn a_caller_that_waits_patiently_keeps_the_screen() {
     let session = Session::start(desk.screen.screen(), options).await;
     let session = session.expect("the device is free");
     hang_with_a_key_down(&desk.screen);
-    let text = long_text();
+    let text = long_series();
     let waited = tokio::time::timeout(Duration::from_secs(2), session.run(&text, None)).await;
     assert!(waited.is_err(), "{waited:?}");
     assert_eq!(session.state(), SessionState::Running);
@@ -257,7 +258,7 @@ async fn a_locked_screen_ends_the_session_and_ended_sharing_the_access() {
         let session = desk.session().await;
         let mut events = session.events();
         desk.screen.after_inputs(3, happens);
-        let report = session.run(&long_text(), None).await;
+        let report = session.run(&long_series(), None).await;
         assert_eq!(error(&report), Some("stopped"), "{event:?}");
         assert!(!desk.screen.holds_anything(), "{event:?}");
         assert_eq!(events.recv().await, Ok(event));

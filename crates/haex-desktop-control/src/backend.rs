@@ -61,6 +61,9 @@ pub trait Screen: Send {
     /// Turns the wheel by notches.
     async fn scroll(&mut self, right: i32, down: i32) -> Result<(), Error>;
 
+    /// Types a short text without line ends, in one go. No key stays down after it.
+    async fn type_text(&mut self, text: &str) -> Result<(), Error>;
+
     /// Presses or releases a key.
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error>;
 

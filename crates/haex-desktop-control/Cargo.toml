@@ -22,6 +22,8 @@ tracing = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", features = ["remote_desktop", "screencast"] }
 pipewire = "0.10"
+reis = { version = "0.7", features = ["tokio"] }
+xkbcommon = { version = "0.9", default-features = false }
 xkeysym = "0.2"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -31,7 +33,7 @@ winit = { version = "0.30", default-features = false, features = ["wayland", "wa
 [dev-dependencies]
 haex-desktop-control = { path = ".", features = ["stand-in"] }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [[example]]
 name = "minimal"
