@@ -225,7 +225,7 @@ impl Probe {
         Ok(())
     }
 
-    /// Makes both before it sends one, so that nothing stays down, and only sends while the window is in front.
+    /// Makes both before it sends one, so that nothing stays down, and looks directly before whether the window is in front.
     fn press(&self, make: impl Fn(bool) -> Option<CFRetained<CGEvent>>) -> Result<(), String> {
         let (down, up) = (make(true), make(false));
         if down.is_none() || up.is_none() {
@@ -747,7 +747,8 @@ pub(crate) fn main() -> Result<(), Box<dyn std::error::Error>> {
         CGRequestPostEventAccess();
         println!(
             "Please allow this terminal \"Screen & System Audio Recording\" and \"Accessibility\" in the system settings under \
-             \"Privacy & Security\", close the terminal and start the probe again."
+             \"Privacy & Security\", close the terminal and start the probe again. This then holds for everything you run in this \
+             terminal, so switch both off again when you are done."
         );
     }
     let probe = Probe::new(mtm);

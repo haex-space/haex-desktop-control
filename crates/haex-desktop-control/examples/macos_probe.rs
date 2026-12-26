@@ -5,6 +5,8 @@
 //! not stored. Of other programs it reads two things: where the mouse is moved to, and how many entries the menu bar of the Finder
 //! has. It prints lines that say what worked; those are what to send back. With `--alone` it leaves out what
 //! needs a person.
+//!
+//! What it needs is allowed to the whole terminal, not to the probe alone: switch it off again in the system settings afterwards.
 
 #[cfg(target_os = "macos")]
 #[path = "macos_probe/probe.rs"]
