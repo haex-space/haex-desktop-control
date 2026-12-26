@@ -289,6 +289,8 @@ type Found = elements::Found<Automation>;
 
 /// The way to one element.
 pub(in crate::macos) struct Reach {
+    /// It was listed with this one.
+    window: Window,
     node: Node,
     /// As it was listed.
     name: String,
@@ -353,6 +355,14 @@ fn is_chromium(process: i32) -> bool {
         let helper = "Versions/Current/Helpers/chrome_crashpad_handler";
         part.path().join(helper).exists()
     })
+}
+
+impl Window {
+    /// The one the menus of its program work on, while that program is in front.
+    fn is_front(&self) -> bool {
+        front_process() == Some(self.process)
+            && front_window(self.process).as_ref() == Some(&self.node)
+    }
 }
 
 fn front_window(process: i32) -> Option<Node> {
@@ -493,14 +503,25 @@ impl Desk for Automation {
     fn press(&self, element: &Reach, go: Go) -> Result<(), Error> {
         let node = &element.node;
         let told = self.same(element)?;
-        let way = way(node, &told).ok_or_else(|| invalid("the element cannot be pressed"))?;
+        let way = way(node, &told)?.ok_or_else(|| invalid("the element cannot be pressed"))?;
         let menu = menu_of(node, &told)?;
         // An entry of a closed menu would work on whatever window is in front by now.
-        if menu.as_ref().is_some_and(|menu| !menu.is_open()) {
-            return Err(Error::ElementGone);
+        match menu.as_ref().map(Menu::is_open) {
+            Some(Some(false)) => return Err(Error::ElementGone),
+            Some(None) => {
+                return Err(Error::system(
+                    "the program does not tell whether the menu is open. Look before you go on",
+                ));
+            }
+            _ => {}
         }
         // Finding the way may have taken long.
         self.same(element)?;
+        // The same menu may have been opened again meanwhile, for another window. One of a page stays with its page.
+        let shared = menu.is_some() || told.role == "AXMenuBarItem";
+        if shared && !element.window.is_front() {
+            return Err(Error::ElementGone);
+        }
         go()?;
         match way {
             Way::Act(action) => node.act(&action)?,
@@ -561,24 +582,18 @@ struct Menu {
 }
 
 impl Menu {
-    fn is_open(&self) -> bool {
+    /// Nothing if the program does not tell.
+    fn is_open(&self) -> Option<bool> {
         let (node, answer) = match &self.bar {
-            Some(bar) => {
-                let selected = bar.get("AXSelected");
-                (
-                    bar,
-                    selected.map(|value| value.and_then(|value| is(&value)) == Some(true)),
-                )
-            }
+            Some(bar) => (bar, bar.get("AXSelected").map(|value| is(&*value?))),
             // The menu of a click with the right button is there only as long as it is open.
             None => (
                 &self.menu,
-                self.menu.get("AXRole").map(|role| role.is_some()),
+                self.menu.get("AXRole").map(|role| Some(role.is_some())),
             ),
         };
-        // Without an answer nobody knows, unless the program has ended.
         answer.unwrap_or_else(|error| {
-            error == AXError::CannotComplete && !matches!(node.done(error), Err(Error::ElementGone))
+            matches!(node.done(error), Err(Error::ElementGone)).then_some(false)
         })
     }
 
@@ -587,7 +602,7 @@ impl Menu {
         let closed = || {
             let node = self.bar.as_ref().unwrap_or(&self.menu);
             node.answers_within(PRESS);
-            let closed = soon(|| !self.is_open());
+            let closed = soon(|| self.is_open() == Some(false));
             node.answers_as_usual();
             closed
         };
@@ -646,35 +661,38 @@ fn menu_of(node: &Node, told: &Told) -> Result<Option<Menu>, Error> {
     Err(invalid("the entry lies too deep in its menus"))
 }
 
-fn way(node: &Node, told: &Told) -> Option<Way> {
+fn way(node: &Node, told: &Told) -> Result<Option<Way>, Error> {
     if takes_text(&told.role) && node.can_set("AXFocused") {
-        return Some(Way::Set("AXFocused"));
+        return Ok(Some(Way::Set("AXFocused")));
     }
     if told.role == "AXRow" && node.can_set("AXSelected") {
-        return Some(Way::Set("AXSelected"));
+        return Ok(Some(Way::Set("AXSelected")));
     }
     if only_shows(&told.role) {
-        return None;
+        return Ok(None);
     }
-    let mut actions = node.actions().unwrap_or_default();
-    ["AXPress", "AXPick", "AXOpen"].into_iter().find_map(|way| {
+    let mut actions = node.actions()?;
+    let found = ["AXPress", "AXPick", "AXOpen"].into_iter().find_map(|way| {
         let at = actions.iter().position(|one| one == way)?;
         Some(Way::Act(actions.swap_remove(at)))
-    })
+    });
+    Ok(found)
 }
 
 impl Automation {
     /// What is in a window, and the menus if it is the one in front: they work on that.
     fn within(&self, window: &Window, program: &Node, end: Instant) -> Vec<Found> {
         let mut open = vec![(window.node.clone(), None)];
-        if front_process() == Some(window.process)
-            && front_window(window.process).as_ref() == Some(&window.node)
-        {
+        if window.is_front() {
             // Menus that are open lie beside the windows.
             let beside = program.nodes("AXChildren").into_iter();
             let menus = beside.filter(|one| one.text("AXRole").as_deref() == Some("AXMenu"));
             let bar = program.node("AXMenuBar");
-            open.splice(0..0, menus.chain(bar).map(|one| (one, None)));
+            let menus: Vec<_> = menus.chain(bar).map(|one| (one, None)).collect();
+            // Else they may be those of a window that came to the front meanwhile.
+            if window.is_front() {
+                open.splice(0..0, menus);
+            }
         }
         let mut all = Vec::new();
         let mut seen = HashSet::new();
@@ -711,7 +729,7 @@ impl Automation {
                 open.extend(children.map(|one| (one.clone(), inside)));
             }
             if node != window.node {
-                all.push(self.found(node, told, shown, end));
+                all.push(self.found(window, node, told, shown, end));
             }
         }
         all
@@ -804,9 +822,16 @@ impl Automation {
     }
 
     /// After `end` the program is asked nothing more, so that only what is known already is told.
-    fn found(&self, node: Node, told: Told, shown: Option<Area>, end: Instant) -> Found {
+    fn found(
+        &self,
+        window: &Window,
+        node: Node,
+        told: Told,
+        shown: Option<Area>,
+        end: Instant,
+    ) -> Found {
         let in_time = Instant::now() < end;
-        let press = told.enabled && in_time && way(&node, &told).is_some();
+        let press = told.enabled && in_time && matches!(way(&node, &told), Ok(Some(_)));
         let set_text = told.enabled && in_time && takes_text(&told.role) && node.can_set("AXValue");
         let value = if in_time { value(&node, &told) } else { None };
         Found {
@@ -818,6 +843,7 @@ impl Automation {
             set_text,
             middle: shown.filter(|area| !area.is_empty()).map(Area::middle),
             reach: Reach {
+                window: window.clone(),
                 node: node.clone(),
                 name: told.name,
             },

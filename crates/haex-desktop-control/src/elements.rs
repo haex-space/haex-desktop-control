@@ -324,11 +324,16 @@ impl<D: Desk> Known<D> {
                     all.push((shown, None));
                 }
                 // The names of the windows are worth something without it too.
-                front.zip(of).and_then(|(front, of)| {
-                    self.desk.reaches(&front).ok()?;
-                    let found = self.desk.list(&front, go).ok()?;
-                    Some((front, of, found))
-                })
+                let reached = front.zip(of);
+                match reached.filter(|(front, _)| self.desk.reaches(front).is_ok()) {
+                    Some((front, of)) => match self.desk.list(&front, go) {
+                        Ok(found) => Some((front, of, found)),
+                        // Nobody may go on, so this is no list without the front window.
+                        Err(error @ (Error::Paused | Error::Stopped)) => return Err(error),
+                        Err(_) => None,
+                    },
+                    None => None,
+                }
             }
         };
         if let Some((window, of, found)) = inside {
@@ -386,9 +391,12 @@ impl<D: Desk> Known<D> {
                 title,
                 list,
             } => {
-                Instant::now() >= end
-                    || desk.is_there(window)
-                        && (*list + LISTS > lists || desk.title(window) == *title)
+                let recent = *list + LISTS > lists;
+                // Without a question an old one could be another document by now.
+                if Instant::now() >= end {
+                    return recent;
+                }
+                desk.is_there(window) && (recent || desk.title(window) == *title)
             }
             Item::Element { list, .. } => *list + LISTS > lists,
         });
@@ -464,7 +472,10 @@ mod tests {
     }
 
     /// Every window takes a while to say that it is there.
-    struct Slow;
+    #[derive(Default)]
+    struct Slow {
+        front: Option<u32>,
+    }
 
     impl Desk for Slow {
         type Window = u32;
@@ -472,11 +483,11 @@ mod tests {
         type Reach = ();
 
         fn new() -> Result<Self, Error> {
-            Ok(Self)
+            Ok(Self::default())
         }
 
         fn front(&self) -> Option<u32> {
-            None
+            self.front
         }
 
         fn windows(&self) -> Result<Vec<u32>, Error> {
@@ -496,8 +507,8 @@ mod tests {
             Ok(())
         }
 
-        fn list(&self, _: &u32, _: Go) -> Result<Vec<Found<Self>>, Error> {
-            Ok(Vec::new())
+        fn list(&self, _: &u32, go: Go) -> Result<Vec<Found<Self>>, Error> {
+            go().map(|()| Vec::new())
         }
 
         fn raise(&self, _: &u32, go: Go) -> Result<(), Error> {
@@ -515,11 +526,20 @@ mod tests {
 
     #[test]
     fn windows_that_answer_slowly_hold_up_no_list() {
-        let mut known = Known::new(Slow);
+        let mut known = Known::new(Slow::default());
         let begun = Instant::now();
         let listed = known.list(None, &|| Ok(())).expect("they are listed");
         assert!(begun.elapsed() < FORGETTING * 3, "{:?}", begun.elapsed());
         assert_eq!(known.items.len(), listed.len(), "none is forgotten");
+    }
+
+    #[test]
+    fn a_list_that_may_not_go_on_says_so() {
+        let mut known = Known::new(Slow { front: Some(1) });
+        let refused = known.list(None, &|| Err(Error::Paused));
+        assert!(matches!(refused, Err(Error::Paused)));
+        let other = known.list(None, &|| Err(Error::ElementGone));
+        assert!(other.is_ok(), "the windows are worth something without it");
     }
 
     #[test]
