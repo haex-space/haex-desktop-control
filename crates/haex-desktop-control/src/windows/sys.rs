@@ -365,6 +365,15 @@ fn send(inputs: &[INPUT]) -> Result<(), Error> {
     )))
 }
 
+/// Where the pointer is.
+pub(super) fn where_is_the_pointer() -> Option<(i32, i32)> {
+    let _pixels = RealPixels::new();
+    let mut at = POINT::default();
+    // SAFETY: the pointer is valid for the call.
+    let known = unsafe { GetCursorPos(&mut at) };
+    known.is_ok().then_some((at.x, at.y))
+}
+
 /// Whether the window that gets the keys takes input of this program.
 pub(super) fn reaches_front() -> Result<(), Error> {
     // SAFETY: only asks for a handle.
@@ -571,14 +580,11 @@ unsafe extern "system" fn heard(window: HWND, kind: u32, what: WPARAM, more: LPA
             ];
             let away = away.iter().any(|one| *one as usize == what.0);
             let locked = away || (what.0 != WTS_SESSION_UNLOCK as usize && is_locked());
-            watch::here(|watch| watch.ends.locked(locked));
+            watch::here(|watch| watch.told.ends.locked(locked));
         }
         WM_TIMER => {
-            let mut at = POINT::default();
-            // SAFETY: the pointer is valid for the call.
-            let known = unsafe { GetCursorPos(&mut at) }.is_ok();
-            let untold = |watch: &watch::Watch| watch.seen(Instant::now(), (at.x, at.y));
-            if known && watch::here(untold) == Some(true) {
+            let untold = |at| watch::here(|watch| watch.told.seen(Instant::now(), at));
+            if where_is_the_pointer().and_then(untold) == Some(true) {
                 // If it fails, the next movement tries again. Until then the comparison goes on.
                 let _ = hook();
             }
@@ -616,7 +622,7 @@ unsafe extern "system" fn pointer(code: i32, what: WPARAM, more: LPARAM) -> LRES
             return LRESULT(1);
         }
         if what.0 == WM_MOUSEMOVE as usize {
-            watch::here(|watch| watch.moved((told.pt.x, told.pt.y), own));
+            watch::here(|watch| watch.told.moved((told.pt.x, told.pt.y), own));
         }
     }
     // SAFETY: hands on what came in.

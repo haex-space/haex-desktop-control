@@ -323,3 +323,36 @@ async fn a_look_nobody_waits_for_does_not_hold_up_the_next_command() {
     let look = tokio::time::timeout(Duration::from_secs(5), session.look(Look::default())).await;
     assert!(matches!(look, Ok(Ok(_))), "{look:?}");
 }
+
+/// The caller would go on although nobody knows whether everything got through.
+#[tokio::test]
+async fn a_series_whose_end_the_system_does_not_confirm_fails() {
+    let desk = desk();
+    let session = desk.session().await;
+    desk.screen.after_inputs(1, |screen| screen.hang(true));
+    let text = Step::Type { text: "x".into() };
+    let report = session.run(&[text], None).await;
+    assert_eq!((report.done, error(&report)), (0, Some("system")));
+}
+
+/// The next session must not take the device for clean when nobody knows whether the last input got through.
+#[tokio::test]
+async fn a_system_that_falls_silent_leaves_the_device_as_after_a_crash() {
+    let clean = async |at_work: bool| {
+        let desk = desk();
+        let session = desk.session().await;
+        if at_work {
+            desk.screen.after_inputs(3, |screen| screen.fall_silent());
+            let report = session.run(&long_series(), None).await;
+            assert_eq!(error(&report), Some("stopped"));
+        } else {
+            desk.screen.fall_silent();
+        }
+        assert!(session.end().await.is_none(), "the access is worth nothing");
+        let state = device_state_in(desk.directory.path());
+        matches!(state, Ok(DeviceState::Free { since: Some(_) }))
+    };
+    assert!(!clean(true).await);
+    // Everything was confirmed before, so nothing is open.
+    assert!(clean(false).await);
+}

@@ -3,11 +3,13 @@
 mod backend;
 mod caller;
 mod control;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod ends;
 mod error;
 mod lock;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 mod named;
 #[cfg(target_os = "linux")]
 mod own_movement;
@@ -18,6 +20,8 @@ mod series;
 mod session;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
+#[cfg(any(windows, target_os = "macos"))]
+mod told;
 mod types;
 #[cfg(target_os = "linux")]
 mod wayland;
@@ -52,7 +56,11 @@ pub fn system() -> Result<Arc<dyn Backend>, Error> {
     {
         Ok(Arc::new(windows::Windows))
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Arc::new(macos::Macos))
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     Err(Error::Unsupported {
         reason: format!("{} is not supported yet", std::env::consts::OS),
     })
