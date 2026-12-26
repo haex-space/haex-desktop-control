@@ -107,6 +107,10 @@ pub(crate) fn invalid(what: &str) -> Error {
     Error::InvalidStep { what: what.into() }
 }
 
+pub(crate) fn untold() -> Error {
+    Error::system("the program does not tell whether it took the text. Look before you go on")
+}
+
 /// Whether a program took the text it was given: some say yes and do nothing. `before` is missing where it must not be read, and
 /// `now` gives nothing if the program does not tell.
 pub(crate) fn took(
@@ -124,9 +128,7 @@ pub(crate) fn took(
         now.is_none_or(|now| now != old)
     });
     if unknown {
-        Err(Error::system(
-            "the program does not tell whether it took the text. Look before you go on",
-        ))
+        Err(untold())
     } else if answered {
         Ok(())
     } else {

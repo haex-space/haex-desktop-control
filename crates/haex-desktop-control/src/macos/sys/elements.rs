@@ -13,7 +13,7 @@ use objc2_core_foundation::*;
 use objc2_core_graphics::*;
 
 use super::Place;
-use crate::elements::{self, Desk, Go, MOST, cut, invalid, soon, took};
+use crate::elements::{self, Desk, Go, MOST, cut, invalid, soon, took, untold};
 use crate::error::Error;
 
 /// How long a program may take to answer one question, in seconds. One that hangs would hold up the thread for longer.
@@ -515,6 +515,10 @@ impl Desk for Automation {
             }
             _ => {}
         }
+        // What is typed next goes to the window in front, and a field takes the focus also in one behind.
+        if matches!(way, Way::Set("AXFocused")) && !element.window.is_front() {
+            self.raise(&element.window, go)?;
+        }
         // Finding the way may have taken long.
         self.same(element)?;
         // The same menu may have been opened again meanwhile, for another window. One of a page stays with its page.
@@ -559,10 +563,9 @@ impl Desk for Automation {
         if known {
             took(before, text, value)
         } else {
-            // It told nothing before, so only the text itself says something.
-            took(Some(String::new()), text, || {
-                value().filter(|now| now == text)
-            })
+            // It told nothing before, so only the text itself says something, and a page may take a moment to show it.
+            let there = || value().unwrap_or_default() == text;
+            if soon(there) { Ok(()) } else { Err(untold()) }
         }
     }
 }
