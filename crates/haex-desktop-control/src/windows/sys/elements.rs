@@ -407,11 +407,15 @@ unsafe fn found(element: IUIAutomationElement, end: Instant) -> windows::core::R
             action.vt == VT_BSTR && !action.Anonymous.bstrVal.is_empty()
         });
         let kind = element.CachedControlType()?;
-        // In doubt it is one.
-        let secret = element.CachedIsPassword().map_or(true, BOOL::as_bool);
         let enabled = is(UIA_IsEnabledPropertyId);
         let has_value = is(UIA_IsValuePatternAvailablePropertyId);
         let edits = kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId;
+        // In doubt it is one. It may have become one since the list was made, so this is asked again right before the value is.
+        let is_secret = |answer: windows::core::Result<BOOL>| answer.map_or(true, BOOL::as_bool);
+        let secret = is_secret(element.CachedIsPassword())
+            || (has_value || edits)
+                && Instant::now() < end
+                && is_secret(element.CurrentIsPassword());
         let value = if secret || (has_value || edits) && Instant::now() >= end {
             None
         } else if has_value {
@@ -653,17 +657,29 @@ impl Reach {
             }
             let secret = self.element.CurrentIsPassword().map_or(true, BOOL::as_bool);
             let value = || way.CurrentValue().map(|value| self::text(&value));
-            let before = if secret { None } else { value().ok() };
+            let before = if secret {
+                None
+            } else {
+                Some(value().map_err(failed)?)
+            };
             self.is_same()?;
             go()?;
             way.SetValue(&BSTR::from(text)).map_err(failed)?;
             // Some programs say yes and do nothing.
-            let ignored = || {
-                before
-                    .as_deref()
-                    .is_some_and(|old| old != text && value().is_ok_and(|now| now == old))
+            let Some(old) = before.filter(|old| old != text) else {
+                return Ok(());
             };
-            if soon(|| !ignored()) {
+            let mut unknown = false;
+            let answered = soon(|| {
+                let now = value();
+                unknown = now.is_err();
+                now.map_or(true, |now| now != old)
+            });
+            if unknown {
+                Err(Error::system(
+                    "the program does not tell whether it took the text. Look before you go on",
+                ))
+            } else if answered {
                 Ok(())
             } else {
                 Err(invalid(
@@ -675,7 +691,7 @@ impl Reach {
 }
 
 /// Gives a program a moment.
-fn soon(is: impl Fn() -> bool) -> bool {
+fn soon(mut is: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + SOON;
     while !is() {
         if Instant::now() >= end {

@@ -64,8 +64,10 @@ What it does not guarantee:
 - An element is operated only while it still has the name it was listed with. Unlike a click, this does not look at the place on
   the screen. A program that uses an element again for another thing with the same name, such as the button of another row,
   is not noticed: list again after scrolling.
-- A list leaves out what is scrolled away and ends after 3000 elements or 5 seconds. A program that does not answer holds a call
-  up for 10 seconds at most, and a stop ends the wait at once.
+- A list leaves out what is scrolled away and ends after 3000 elements, or with the first answer of the program after 5 seconds.
+  A program that does not answer holds a call up for 10 seconds at most, and a stop ends the wait at once.
+- Setting a text fails if the program keeps the old one or does not tell. Whether it changed the text, for example to fit a
+  format, is not noticed, and of a password field nothing is known. Look, or list again.
 - Windows presses a few elements, above all entries of older lists, by clicking with the mouse. That is held back, because it
   would skip the checks of a click, and the step fails and says so. For this, clicks and movements that other programs make are
   held back from the search for an element until 0.1 seconds after it was pressed, also those of a program for remote control.
