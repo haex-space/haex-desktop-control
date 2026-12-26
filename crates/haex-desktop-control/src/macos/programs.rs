@@ -20,6 +20,8 @@ const DEPTH: usize = 2;
 struct Program {
     names: Vec<String>,
     path: PathBuf,
+    /// Its path in the folder it was found in.
+    inside: PathBuf,
 }
 
 impl Named for Program {
@@ -27,8 +29,9 @@ impl Named for Program {
         &self.names
     }
 
+    /// A copy at the same place of another folder. The first one wins.
     fn same(&self, other: &Self) -> bool {
-        self.path == other.path
+        self.inside == other.inside
     }
 }
 
@@ -39,11 +42,24 @@ pub(super) async fn open(name: &str, may_start: MayAct) -> Result<(), Error> {
 
 fn installed() -> Vec<Program> {
     let own = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications"));
-    let mut paths = vec![PathBuf::from(FINDER)];
+    let finder = PathBuf::from(FINDER);
+    let mut all: Vec<_> = program(finder.clone(), finder).into_iter().collect();
     for folder in own.into_iter().chain(FOLDERS.map(PathBuf::from)) {
-        search(&folder, DEPTH, &mut paths);
+        all.extend(programs(&folder));
     }
-    paths.into_iter().filter_map(program).collect()
+    all
+}
+
+fn programs(folder: &Path) -> Vec<Program> {
+    let mut paths = Vec::new();
+    search(folder, DEPTH, &mut paths);
+    let paths = paths.into_iter();
+    paths
+        .filter_map(|path| {
+            let inside = path.strip_prefix(folder).ok()?.to_owned();
+            program(path, inside)
+        })
+        .collect()
 }
 
 fn search(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
@@ -60,13 +76,14 @@ fn search(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
 }
 
 /// By the name of its file and by the one in the language of the user.
-fn program(path: PathBuf) -> Option<Program> {
+fn program(path: PathBuf, inside: PathBuf) -> Option<Program> {
     let file = path.file_stem()?.to_str()?.to_owned();
     let shown = sys::shown_name(path.to_str()?);
     let shown = shown.strip_suffix(".app").unwrap_or(&shown).to_owned();
     Some(Program {
         names: vec![shown, file],
         path,
+        inside,
     })
 }
 
@@ -93,5 +110,27 @@ mod tests {
         for name in ["Finder", "Calculator", "Terminal"] {
             assert!(find(&programs, name).is_ok(), "{name} in {programs:?}");
         }
+    }
+
+    #[test]
+    fn of_two_copies_the_first_one_wins() {
+        let root = std::env::temp_dir().join(format!("haex-programs-{}", std::process::id()));
+        let [first, second] = ["first", "second"].map(|name| root.join(name));
+        for folder in [&first, &second] {
+            fs::create_dir_all(folder.join("Haex Copy.app")).expect("a folder");
+        }
+        // Not the same: these only have the same name.
+        for maker in ["One", "Two"] {
+            fs::create_dir_all(first.join(maker).join("Haex Remover.app")).expect("a folder");
+        }
+        let all = [programs(&first), programs(&second)].concat();
+        let copy = find(&all, "Haex Copy");
+        let remover = find(&all, "Haex Remover");
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(copy.expect("only one").path, first.join("Haex Copy.app"));
+        assert!(
+            matches!(&remover, Err(Error::ProgramNotFound { matches, .. }) if matches.len() == 2),
+            "{remover:?}"
+        );
     }
 }
