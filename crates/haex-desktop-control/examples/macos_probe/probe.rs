@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::*;
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement};
 use objc2_core_foundation::*;
@@ -75,6 +75,27 @@ struct Probe {
     source: Option<CFRetained<CGEventSource>>,
 }
 
+/// Shortcuts work through the menu of a program.
+fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let bar = NSMenu::new(mtm);
+    // The first one always bears the name of the program.
+    bar.addItem(&NSMenuItem::new(mtm));
+    let edit = NSMenuItem::new(mtm);
+    let entries = NSMenu::new(mtm);
+    entries.setTitle(&NSString::from_str("Edit"));
+    // SAFETY: every text field knows this message.
+    unsafe {
+        entries.addItemWithTitle_action_keyEquivalent(
+            &NSString::from_str("Select All"),
+            Some(sel!(selectAll:)),
+            &NSString::from_str("a"),
+        );
+    }
+    edit.setSubmenu(Some(&entries));
+    bar.addItem(&edit);
+    bar
+}
+
 fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {
     CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
 }
@@ -118,6 +139,7 @@ impl Probe {
         content.addSubview(&label);
         content.addSubview(&field);
         content.addSubview(&check);
+        app.setMainMenu(Some(&menu(mtm)));
         window.center();
         window.makeKeyAndOrderFront(None);
         #[allow(deprecated)]
@@ -368,7 +390,7 @@ impl Probe {
         }
     }
 
-    /// Command and A, then a letter: a shortcut has to be one for the field.
+    /// Command and A selects the whole text, by the menu of the probe.
     fn shortcut(&self) -> Done {
         const A: CGKeyCode = 0;
         self.is_front()?;
@@ -382,8 +404,12 @@ impl Probe {
         let picked = unsafe { self.window.fieldEditor_forObject(false, Some(&self.field)) };
         let picked = picked.map_or(0, |editor| editor.selectedRange().length);
         let there = self.field.stringValue().length();
-        // Without a menu nobody takes the shortcut, so this tells only what came of it.
-        Ok(format!("{picked} of {there} characters are selected"))
+        let what = format!("{picked} of {there} characters are selected");
+        if picked == there && there > 0 {
+            Ok(what)
+        } else {
+            Err(what)
+        }
     }
 
     /// A movement without the mark stands for one of another program.
