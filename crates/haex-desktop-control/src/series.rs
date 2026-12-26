@@ -192,8 +192,8 @@ impl Hands {
         &mut self,
         window: Option<WindowId>,
     ) -> Result<Vec<Element>, Error> {
-        self.may_act().await?;
-        let mut elements = self.screen.elements(window).await?;
+        let may_act = self.may_act_later().await?;
+        let mut elements = self.screen.elements(window, may_act).await?;
         for element in &mut elements {
             if element.secret {
                 element.value = None;

@@ -39,7 +39,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: ${{ env.RUST_VERSION }}
-      - run: cargo build --release --locked --example macos_probe --example device_check
+      - run: cargo build --release --locked --example macos_probe --example device_check --example macos_elements
       - run: ./target/release/examples/macos_probe --alone
       - name: Device check
         if: ${{ !cancelled() }}
@@ -50,3 +50,6 @@ jobs:
           trap 'kill $user 2>/dev/null || true' EXIT
           perl -e 'alarm shift; exec @ARGV' 600 ./target/release/examples/device_check --stress-in-a-virtual-machine | tee said.txt
           wait $user
+      - name: Elements
+        if: ${{ !cancelled() }}
+        run: perl -e 'alarm shift; exec @ARGV' 240 ./target/release/examples/macos_elements --in-a-virtual-machine

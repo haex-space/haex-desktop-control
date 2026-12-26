@@ -146,7 +146,7 @@ impl Screen for Access {
         self.feed(screen)?.frame()
     }
 
-    async fn elements(&mut self, _window: Option<WindowId>) -> Result<Vec<Element>, Error> {
+    async fn elements(&mut self, _: Option<WindowId>, _: MayAct) -> Result<Vec<Element>, Error> {
         Err(no_elements())
     }
 

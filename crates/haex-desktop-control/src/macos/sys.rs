@@ -1,6 +1,7 @@
 //! Every call to macOS, each in a function that is safe to call. Nothing outside this file is unsafe.
 #![allow(unsafe_code)]
 
+mod elements;
 mod layout;
 
 use std::ffi::c_void;
@@ -17,6 +18,7 @@ use objc2_foundation::{NSArray, NSError, NSFileManager, NSString};
 use objc2_screen_capture_kit::*;
 use tokio::sync::oneshot;
 
+pub(super) use elements::Automation;
 pub(super) use layout::Layout;
 
 use super::watch::Watch;
