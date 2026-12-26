@@ -23,6 +23,8 @@ const MARK: i64 = 0x6861_6578;
 const COLOUR: [f64; 3] = [1.0, 0.0, 0.5];
 const TEXT: &str = "Grüße, größer € ñ 😀 fin";
 const LEFT_BUTTON: i64 = 0;
+/// In points. The Macs of GitHub are off by nothing.
+const POINTER_TOLERANCE: f64 = 1.0;
 
 type Done = Result<String, String>;
 
@@ -223,7 +225,23 @@ impl Probe {
         Ok(())
     }
 
-    fn mouse(&self, kind: CGEventType, at: CGPoint, marked: bool) -> Result<(), String> {
+    /// Makes both before it sends one, so that nothing stays down, and only sends while the window is in front.
+    fn press(&self, make: impl Fn(bool) -> Option<CFRetained<CGEvent>>) -> Result<(), String> {
+        let (down, up) = (make(true), make(false));
+        if down.is_none() || up.is_none() {
+            return Err("the system made no event".into());
+        }
+        self.is_front()?;
+        self.post(down, true)?;
+        self.post(up, true)
+    }
+
+    fn move_to(&self, at: CGPoint, marked: bool) -> Result<(), String> {
+        self.is_front()?;
+        self.post(self.mouse(CGEventType::MouseMoved, at), marked)
+    }
+
+    fn mouse(&self, kind: CGEventType, at: CGPoint) -> Option<CFRetained<CGEvent>> {
         let event = CGEvent::new_mouse_event(self.source.as_deref(), kind, at, CGMouseButton::Left);
         if let Some(event) = &event {
             let field = CGEventField::MouseEventButtonNumber;
@@ -236,14 +254,14 @@ impl Probe {
                 );
             }
         }
-        self.post(event, marked)
+        event
     }
 
     fn where_is_the_pointer(&self) -> CGPoint {
         CGEvent::location(CGEvent::new(None).as_deref())
     }
 
-    /// With the main screen as it is now, in real pixels.
+    /// With the main screen in real pixels, but nothing on it except the window of the probe.
     fn picture(&self) -> Done {
         let begun = Instant::now();
         let (tell, told) = mpsc::channel();
@@ -270,14 +288,15 @@ impl Probe {
         content?;
         let look = self.receive(&told)??;
         let [red, green, blue] = COLOUR.map(|part| (part * 255.0) as u8);
-        Ok(format!(
+        let what = format!(
             "{} x {} pixels, {} of them in the colour of the window, exact: {}, in {:?}",
             look.width,
             look.height,
             look.near,
             look.exact > 0,
             begun.elapsed()
-        ) + &format!(" (wanted {red} {green} {blue}, saw {:?})", look.middle))
+        ) + &format!(" (wanted {red} {green} {blue}, saw {:?})", look.middle);
+        if look.near > 0 { Ok(what) } else { Err(what) }
     }
 
     fn receive<T>(&self, from: &mpsc::Receiver<T>) -> Result<T, String> {
@@ -292,15 +311,15 @@ impl Probe {
     }
 
     fn pointer(&self) -> Done {
-        self.is_front()?;
         let mut slowest = Duration::ZERO;
         let mut off = 0.0_f64;
-        let start = self.middle(&self.check);
         for step in 0..20 {
+            // Asked every time: the user can move the window.
+            let start = self.middle(&self.check);
             let to = CGPoint::new(start.x + f64::from(step) * 7.0, start.y - f64::from(step));
             heard().clear();
             let begun = Instant::now();
-            self.mouse(CGEventType::MouseMoved, to, true)?;
+            self.move_to(to, true)?;
             let came = || {
                 let heard = heard();
                 heard.iter().find(|one| one.own).copied()
@@ -317,24 +336,36 @@ impl Probe {
                 off = off
                     .max((now.x - to.x).abs())
                     .max((now.y - to.y).abs())
-                    .max((came.at.x - to.x).abs());
+                    .max((came.at.x - to.x).abs())
+                    .max((came.at.y - to.y).abs());
             }
         }
-        Ok(format!(
+        let what = format!(
             "20 movements heard with their mark, slowest {slowest:?}, at most {off} points off"
-        ))
+        );
+        if off <= POINTER_TOLERANCE {
+            Ok(what)
+        } else {
+            Err(what)
+        }
     }
 
     fn click(&self) -> Done {
-        let at = self.middle(&self.check);
         let mut done = 0;
         for _ in 0..10 {
-            self.is_front()?;
             let before = self.check.state();
-            self.mouse(CGEventType::MouseMoved, at, true)?;
+            self.move_to(self.middle(&self.check), true)?;
             self.pause(Duration::from_millis(50));
-            self.mouse(CGEventType::LeftMouseDown, at, true)?;
-            self.mouse(CGEventType::LeftMouseUp, at, true)?;
+            // The user may have moved the window during the pause.
+            let at = self.middle(&self.check);
+            self.press(|down| {
+                let kind = if down {
+                    CGEventType::LeftMouseDown
+                } else {
+                    CGEventType::LeftMouseUp
+                };
+                self.mouse(kind, at)
+            })?;
             if self.wait(Duration::from_secs(1), || self.check.state() != before) {
                 done += 1;
             }
@@ -354,9 +385,8 @@ impl Probe {
         let begun = Instant::now();
         let letters: Vec<char> = text.chars().collect();
         for piece in letters.chunks(at_once) {
-            self.is_front()?;
             let units: Vec<u16> = piece.iter().collect::<String>().encode_utf16().collect();
-            for down in [true, false] {
+            self.press(|down| {
                 let event = CGEvent::new_keyboard_event(self.source.as_deref(), 0, down);
                 CGEvent::set_flags(event.as_deref(), CGEventFlags(0));
                 // SAFETY: the units live as long as the call, and their number is right.
@@ -367,8 +397,8 @@ impl Probe {
                         units.as_ptr(),
                     );
                 }
-                self.post(event, true)?;
-            }
+                event
+            })?;
         }
         let there = || self.field.stringValue().to_string();
         self.wait(Duration::from_secs(5), || there() == text);
@@ -393,12 +423,11 @@ impl Probe {
     /// Command and A selects the whole text, by the menu of the probe.
     fn shortcut(&self) -> Done {
         const A: CGKeyCode = 0;
-        self.is_front()?;
-        for down in [true, false] {
+        self.press(|down| {
             let event = CGEvent::new_keyboard_event(self.source.as_deref(), A, down);
             CGEvent::set_flags(event.as_deref(), CGEventFlags::MaskCommand);
-            self.post(event, true)?;
-        }
+            event
+        })?;
         self.pause(Duration::from_millis(200));
         // SAFETY: only read before the next event.
         let picked = unsafe { self.window.fieldEditor_forObject(false, Some(&self.field)) };
@@ -414,10 +443,9 @@ impl Probe {
 
     /// A movement without the mark stands for one of another program.
     fn foreign(&self) -> Done {
-        self.is_front()?;
         let at = self.middle(&self.label);
         heard().clear();
-        self.mouse(CGEventType::MouseMoved, at, false)?;
+        self.move_to(at, false)?;
         self.wait(Duration::from_secs(1), || !heard().is_empty());
         match heard().first() {
             Some(one) if !one.own => Ok(format!(
@@ -461,6 +489,7 @@ impl Probe {
             .iter()
             .find(|(role, _)| role == "AXCheckBox")
             .ok_or_else(|| format!("no check box among {} elements", all.len()))?;
+        self.is_front()?;
         let before = self.check.state();
         // SAFETY: the element is one of this program.
         let pressed = unsafe {
@@ -559,16 +588,27 @@ fn shoot(
     took: &block2::DynBlock<dyn Fn(*mut CGImage, *mut NSError)>,
 ) {
     let main = CGMainDisplayID();
+    let own = i32::try_from(std::process::id()).unwrap_or(0);
     // SAFETY: plain calls with objects of the right kind.
     unsafe {
         let displays = content.displays();
         let Some(display) = displays.iter().find(|one| one.displayID() == main) else {
             return;
         };
-        let filter = SCContentFilter::initWithDisplay_excludingWindows(
+        // Nothing else the user has open gets into the picture.
+        let windows: Vec<_> = content
+            .windows()
+            .iter()
+            .filter(|window| {
+                window
+                    .owningApplication()
+                    .is_some_and(|owner| owner.processID() == own)
+            })
+            .collect();
+        let filter = SCContentFilter::initWithDisplay_includingWindows(
             SCContentFilter::alloc(),
             &display,
-            &NSArray::new(),
+            &NSArray::from_retained_slice(&windows),
         );
         let wanted = SCStreamConfiguration::new();
         let scale = f64::from(filter.pointPixelScale());
