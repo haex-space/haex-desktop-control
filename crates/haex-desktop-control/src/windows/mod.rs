@@ -73,7 +73,7 @@ struct Access {
 /// Nobody hears of it any more. That the watcher ends then is no news for its last session.
 impl Drop for Access {
     fn drop(&mut self) {
-        self.watcher.watch.ends.forget();
+        self.watcher.watch.told.ends.forget();
     }
 }
 
@@ -139,7 +139,7 @@ impl Screen for Access {
     }
 
     fn report_to(&mut self, reports: Reports) {
-        self.watcher.watch.ends.report_to(reports);
+        self.watcher.watch.told.ends.report_to(reports);
     }
 
     async fn frame(&mut self, screen: ScreenId) -> Result<Frame, Error> {
@@ -163,12 +163,12 @@ impl Screen for Access {
         let monitor = self.monitor(to.screen)?;
         let x = monitor.x + to.x as i32;
         let y = monitor.y + to.y as i32;
-        let before = self.watcher.watch.sent((x, y));
-        sys::mouse(Mouse::Move(x, y)).inspect_err(|_| self.watcher.watch.not_sent(before))
+        let before = self.watcher.watch.told.sent((x, y));
+        sys::mouse(Mouse::Move(x, y)).inspect_err(|_| self.watcher.watch.told.not_sent(before))
     }
 
     async fn pointer(&mut self) -> Result<Option<Position>, Error> {
-        let Some(at) = self.watcher.watch.pointer() else {
+        let Some(at) = self.watcher.watch.told.pointer() else {
             return Ok(None);
         };
         Ok(self.position(&sys::monitors()?, at))
