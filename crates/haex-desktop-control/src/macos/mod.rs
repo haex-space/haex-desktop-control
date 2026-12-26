@@ -37,7 +37,7 @@ const SETTLED: Duration = Duration::from_secs(1);
 #[async_trait]
 impl Backend for Macos {
     async fn abilities(&self) -> Abilities {
-        if sys::has_desktop() {
+        if sys::has_desktop() && sys::is_new_enough() {
             ABILITIES
         } else {
             Abilities::default()
@@ -48,6 +48,11 @@ impl Backend for Macos {
         if !sys::has_desktop() {
             return Err(Error::Unsupported {
                 reason: "this program does not run on a user's desktop".into(),
+            });
+        }
+        if !sys::is_new_enough() {
+            return Err(Error::Unsupported {
+                reason: "it needs macOS 14 or newer".into(),
             });
         }
         let permissions = [
@@ -73,6 +78,7 @@ impl Backend for Macos {
             watcher: Watcher::start()?,
             keys: Vec::new(),
             buttons: Vec::new(),
+            aimed: None,
             clicked: None,
         }))
     }
@@ -93,6 +99,8 @@ struct Access {
     /// The keys that are down, each with its code.
     keys: Vec<(Key, u16)>,
     buttons: Vec<Button>,
+    /// Where the last movement went.
+    aimed: Option<Place>,
     clicked: Option<Clicked>,
 }
 
@@ -151,6 +159,7 @@ impl Screen for Access {
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
         let place = self.monitor(to.screen)?.place(to.x, to.y);
+        self.aimed = Some(place);
         let told = &self.watcher.watch.told;
         let before = told.sent(place.units());
         sys::move_pointer(place, self.buttons.last().copied())
@@ -172,8 +181,15 @@ impl Screen for Access {
     }
 
     async fn button(&mut self, button: Button, press: Press) -> Result<(), Error> {
-        let at = sys::pointer()?;
+        let mut at = sys::pointer()?;
         if press == Press::Down {
+            // The place was checked, and wherever the user took the pointer since then was not.
+            if let Some(aimed) = self.aimed {
+                if !aimed.is_near(at) {
+                    return Err(Error::PointerNotThere);
+                }
+                at = aimed;
+            }
             // The system counts only the clicks of a real mouse.
             let again = self.clicked.as_ref().filter(|last| {
                 last.button == button

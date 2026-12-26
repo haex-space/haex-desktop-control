@@ -240,13 +240,15 @@ pub fn main() -> Result<(), Failure> {
         let seen = seen.clone();
         move || {
             if begun.recv().is_err() {
-                return;
+                return true;
             }
             let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-            if let Err(error) = runtime.block_on(check(&seen, &window, stress)) {
+            let done = runtime.block_on(check(&seen, &window, stress));
+            if let Err(error) = &done {
                 println!("ended early: {error}");
             }
             let _ = window.send_event(Order::End);
+            done.is_ok()
         }
     });
     let mut app = App {
@@ -264,7 +266,11 @@ pub fn main() -> Result<(), Failure> {
             std::process::exit(1);
         }
     }
-    Ok(())
+    if agent.join().unwrap_or(false) {
+        Ok(())
+    } else {
+        Err("the check did not get to its end".into())
+    }
 }
 
 async fn pause(millis: u64) {

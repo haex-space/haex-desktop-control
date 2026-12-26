@@ -477,32 +477,34 @@ impl Hands {
     /// Asks nobody whether it may: releasing is always right. After it nothing is on its way to the system any more. What
     /// cannot be released or never arrives goes with the access itself, so the session ends then and the access is not used
     /// again.
-    pub(crate) async fn release_all(&mut self) {
+    pub(crate) async fn release_all(&mut self) -> Result<(), Error> {
         while let Some(what) = self.held.pop() {
             let released = tokio::time::timeout(RELEASE, self.send(what, Press::Up)).await;
             if let Err(error) = released.unwrap_or_else(|_| Err(Error::system("no answer"))) {
-                return self.give_up(&error);
+                return Err(self.give_up(error));
             }
         }
         if !self.control.has_screen() {
             // The way to the system is gone, and with it what was still on it.
-            return;
+            return Ok(());
         }
         let settled = tokio::time::timeout(SETTLED, self.screen.settled()).await;
         if let Err(error) = settled.unwrap_or_else(|_| Err(Error::system("no answer"))) {
-            return self.give_up(&error);
+            return Err(self.give_up(error));
         }
         if self.typing {
             self.text_typed();
         }
+        Ok(())
     }
 
-    fn give_up(&mut self, error: &Error) {
+    fn give_up(&mut self, error: Error) -> Error {
         tracing::warn!(%error, "something held or sent did not get through, the access is given up");
         self.held.clear();
         self.control.lose_screen();
         self.control.leave_unreleased();
         self.control.stop();
+        error
     }
 }
 

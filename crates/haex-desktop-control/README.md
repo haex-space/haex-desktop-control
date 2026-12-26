@@ -10,7 +10,7 @@ such as buttons and fields, can be listed and operated on Windows only. On every
   pointer is, and `login1`, which tells when the screen is locked. Without `ei_text` there is no keyboard.
 - **Windows** was tried on Windows 11 with one screen. It asks the user nothing: any program may do this there, so the program that
   uses this library has to ask.
-- **macOS** ran only on the virtual Macs of GitHub so far, never on a real one with a person at it. The user has to allow the program
+- **macOS** has to be 14 or newer. It ran only on the virtual Macs of GitHub so far, never on a real one with a person at it. The user has to allow the program
   two things in the system settings, "Screen & System Audio Recording" and "Accessibility", and start it again. Until then
   `access` fails and says which one is missing.
 
@@ -75,8 +75,9 @@ What it does not guarantee:
   would skip the checks of a click, and the step fails and says so. For this, clicks and movements that other programs make are
   held back from the search for an element until 0.1 seconds after it was pressed, also those of a program for remote control.
   This ends four seconds after the press at the latest.
-- On macOS a key of a shortcut that is a character, such as the C of Command and C, needs a main thread that runs its event
-  loop, as every program with windows has one. Without it the step fails after a second and says so.
+- On macOS a key of a shortcut that is a character, such as the C of Command and C, is looked up on the main thread. A session
+  works on a thread of its own, so the main thread has to run its event loop, as in every program with windows. Without it the
+  step fails after a second and says so.
 - On Windows a program may open behind the others when the system does not let it come to the front. Look before you go on.
 
 ## License

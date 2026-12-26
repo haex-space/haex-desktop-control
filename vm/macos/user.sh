@@ -20,7 +20,7 @@ JS
 }
 
 wait_for() {
-  for _ in $(seq 1200); do
+  for _ in $(seq 6000); do
     grep -q "$1" "$said" && return
     sleep 0.1
   done

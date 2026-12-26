@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 
 use crate::ends::Ends;
 
-/// A hand on the desk moves the mouse a little without meaning to, in the units of the system.
+/// A hand on the desk moves the mouse a little without meaning to. In the units of the system, if it does not say otherwise.
 const TOLERANCE: i32 = 3;
 /// How long the pointer may be elsewhere than the last report said before that counts as a movement of the user.
 const UNTOLD: Duration = Duration::from_millis(100);
 
-#[derive(Default)]
 pub(crate) struct Told {
     pub(crate) ends: Ends,
+    tolerance: i32,
     state: Mutex<State>,
 }
 
@@ -28,11 +28,25 @@ struct State {
     elsewhere: Option<Instant>,
 }
 
-fn near(one: (i32, i32), other: (i32, i32)) -> bool {
-    (one.0 - other.0).abs() <= TOLERANCE && (one.1 - other.1).abs() <= TOLERANCE
+impl Default for Told {
+    fn default() -> Self {
+        Self::new(TOLERANCE)
+    }
 }
 
 impl Told {
+    pub(crate) fn new(tolerance: i32) -> Self {
+        Self {
+            ends: Ends::default(),
+            tolerance,
+            state: Mutex::default(),
+        }
+    }
+
+    fn near(&self, one: (i32, i32), other: (i32, i32)) -> bool {
+        (one.0 - other.0).abs() <= self.tolerance && (one.1 - other.1).abs() <= self.tolerance
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -77,7 +91,7 @@ impl Told {
                 state.rest = Some(to);
                 false
             } else {
-                let users = state.rest.is_some_and(|rest| !near(rest, to));
+                let users = state.rest.is_some_and(|rest| !self.near(rest, to));
                 if users || state.rest.is_none() {
                     state.rest = Some(to);
                     state.arrived = None;
@@ -91,12 +105,13 @@ impl Told {
     }
 
     /// A system may stop telling without a word: Windows takes a hook away that was slow and tells it nothing of windows with
-    /// higher rights, macOS switches a tap off. So the place of the pointer is compared now and then. True if it moved and nothing was told: whoever listens may be gone.
+    /// higher rights, macOS switches a tap off. So the place of the pointer is compared now and then. True if it moved and nothing
+    /// was told: whoever listens may be gone. The first place it is given is where the pointer rests.
     pub(crate) fn seen(&self, now: Instant, at: (i32, i32)) -> bool {
         let users = {
             let mut state = self.state();
             // Where the agent sent it, or right beside it if it was not there before.
-            let there = |to| to == at || near(to, at) && state.rest != Some(at);
+            let there = |to| to == at || self.near(to, at) && state.rest != Some(at);
             if state.sent.is_some_and(there) {
                 *state = State {
                     arrived: Some(at),
@@ -105,7 +120,7 @@ impl Told {
                 };
                 return true;
             }
-            if state.rest.is_none_or(|rest| near(rest, at)) {
+            if state.rest.is_none_or(|rest| self.near(rest, at)) {
                 state.rest.get_or_insert(at);
                 state.elsewhere = None;
                 return false;
@@ -165,6 +180,16 @@ mod tests {
             watch.moved((500, 500), true);
             watch.seen(now + UNTOLD, (500, 500));
         }));
+    }
+
+    #[test]
+    fn the_first_movement_of_the_user_is_noticed() {
+        let watch = Told::default();
+        let now = Instant::now();
+        assert!(!watch.seen(now, (100, 100)));
+        // It went on before anything told of it.
+        assert!(!watch.seen(now, (500, 500)));
+        assert!(watch.seen(now + UNTOLD, (500, 500)));
     }
 
     #[test]

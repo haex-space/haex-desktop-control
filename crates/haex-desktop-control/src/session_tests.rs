@@ -323,3 +323,14 @@ async fn a_look_nobody_waits_for_does_not_hold_up_the_next_command() {
     let look = tokio::time::timeout(Duration::from_secs(5), session.look(Look::default())).await;
     assert!(matches!(look, Ok(Ok(_))), "{look:?}");
 }
+
+/// The caller would go on although nobody knows whether everything got through.
+#[tokio::test]
+async fn a_series_whose_end_the_system_does_not_confirm_fails() {
+    let desk = desk();
+    let session = desk.session().await;
+    desk.screen.after_inputs(1, |screen| screen.hang(true));
+    let text = Step::Type { text: "x".into() };
+    let report = session.run(&[text], None).await;
+    assert_eq!((report.done, error(&report)), (0, Some("system")));
+}

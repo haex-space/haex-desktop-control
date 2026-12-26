@@ -29,6 +29,8 @@ use crate::types::{Button, Key};
 const MARK: i64 = 0x6861_6578;
 /// The system takes so many units of a text at once.
 const PIECE: usize = 20;
+/// To a point. So the middle of a pixel stays itself where a point is one or two pixels.
+pub(super) const UNITS: i32 = 4;
 /// Lines for one notch of the wheel.
 const NOTCH: i32 = 3;
 /// How long the system may take for a picture.
@@ -47,15 +49,15 @@ pub(super) struct Place {
 }
 
 impl Place {
-    /// Half points: as fine as a screen with two pixels to a point.
     pub(super) fn units(self) -> (i32, i32) {
-        ((self.x * 2.0).round() as i32, (self.y * 2.0).round() as i32)
+        let units = |points: f64| (points * f64::from(UNITS)).round() as i32;
+        (units(self.x), units(self.y))
     }
 
     pub(super) fn from_units((x, y): (i32, i32)) -> Self {
         Self {
-            x: f64::from(x) / 2.0,
-            y: f64::from(y) / 2.0,
+            x: f64::from(x) / f64::from(UNITS),
+            y: f64::from(y) / f64::from(UNITS),
         }
     }
 
@@ -136,6 +138,11 @@ pub(super) fn monitors() -> Result<Vec<Monitor>, Error> {
             }
         })
         .collect())
+}
+
+/// Older ones have no way to take a single picture, and asking for it would end the program.
+pub(super) fn is_new_enough() -> bool {
+    objc2::available!(macos = 14.0)
 }
 
 /// Asks the user if they did not decide yet.
@@ -504,7 +511,11 @@ unsafe extern "C-unwind" fn heard(
                 .moved(Place::from(CGEvent::location(one)).units(), own);
         }
         CGEventType::ScrollWheel if own => {
-            if let Some(sign) = u32::try_from(mark >> 32).ok().filter(|sign| *sign > 0) {
+            let sender = CGEvent::integer_value_field(one, CGEventField::EventSourceUnixProcessID);
+            let sign = u32::try_from(mark >> 32).ok().filter(|sign| *sign > 0);
+            if let Some(sign) = sign
+                && sender == i64::from(std::process::id())
+            {
                 watch.sees(sign);
             }
         }
@@ -532,9 +543,9 @@ mod tests {
             for (x, y) in [(0.0, 0.0), (199.0, 99.0), (70.0, 31.0)] {
                 let place = monitor.place(x, y);
                 assert_eq!(monitor.pixel(place), Some((x, y)));
-                let told = monitor.pixel(Place::from_units(place.units()));
-                let (near_x, near_y) = told.unwrap_or((x + 1.0, y + 1.0));
-                assert!((near_x - x).abs() <= 1.0 && (near_y - y).abs() <= 1.0);
+                // As the tap tells of it.
+                let told = Place::from_units(place.units());
+                assert_eq!(monitor.pixel(told), Some((x, y)));
             }
             let outside = Place { x: 500.0, y: 60.0 };
             assert_eq!(monitor.pixel(outside), None);

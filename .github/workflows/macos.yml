@@ -46,5 +46,7 @@ jobs:
         shell: bash
         run: |
           : > said.txt
-          ./vm/macos/user.sh said.txt &
+          ./vm/macos/user.sh said.txt & user=$!
+          trap 'kill $user 2>/dev/null || true' EXIT
           perl -e 'alarm shift; exec @ARGV' 600 ./target/release/examples/device_check --stress-in-a-virtual-machine | tee said.txt
+          wait $user

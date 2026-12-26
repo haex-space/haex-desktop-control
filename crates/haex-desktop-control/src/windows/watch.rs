@@ -124,6 +124,10 @@ impl Watcher {
                 };
                 // Registered before, so that a lock that comes meanwhile is not missed.
                 own.told.ends.locked(sys::is_locked());
+                // So that the first movement of the user is one already.
+                if let Some(at) = sys::where_is_the_pointer() {
+                    own.told.seen(Instant::now(), at);
+                }
                 if tell.send(Ok(sys::this_thread())).is_ok() {
                     ears.listen();
                 }

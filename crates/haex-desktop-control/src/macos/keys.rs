@@ -34,10 +34,11 @@ fn written(
     if character.is_control() {
         return None;
     }
-    // Together with others, S is the key with the S on it. Alone it would write an s.
+    let with = [Key::Shift, Key::Control, Key::Alt, Key::Super];
+    // Together with these, S is the key with the S on it. Alone it would write an s.
     let mut small = character.to_lowercase();
     let character = match (small.next(), small.next()) {
-        (Some(small), None) if !held.is_empty() => small,
+        (Some(small), None) if held.iter().any(|key| with.contains(key)) => small,
         _ => character,
     };
     let found = key_for(character, false);
@@ -111,6 +112,8 @@ mod tests {
         assert_eq!(written('S', &command, latin), Some(1));
         assert_eq!(written('s', &[], latin), Some(1));
         assert_eq!(written('S', &[], latin), None, "it needs shift");
+        assert_eq!(written('S', &[Key::Character('a')], latin), None);
+        assert_eq!(written('S', &[Key::Shift], latin), Some(1));
         assert_eq!(written('я', &[], latin), None);
         assert_eq!(written('\n', &command, latin), None);
     }
