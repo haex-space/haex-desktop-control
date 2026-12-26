@@ -147,6 +147,9 @@ impl Screen for Access {
     }
 
     fn report_to(&mut self, reports: Reports) {
+        // The first click of a session goes on with nothing of the one before.
+        self.clicked = None;
+        self.aimed = None;
         self.watcher.watch.told.ends.report_to(reports);
     }
 
@@ -287,7 +290,8 @@ fn held(keys: &[(Key, u16)]) -> Vec<Key> {
 }
 
 /// Where a button goes up. While the pointer is where the agent took it, that is the place that was checked, also if the user
-/// takes it away in this moment. Otherwise something was broken off, and it goes up where the pointer is.
+/// takes it away in this moment: until that is noticed, which takes about 150 ms where only the comparison of the place tells of
+/// it, a drag that is broken off ends at the place the agent was at. Otherwise something was broken off, and it goes up where the pointer is.
 fn let_go(now: Place, aimed: Option<Place>, arrived: Option<Place>) -> Place {
     let there = |aimed: &Place| arrived.is_some_and(|at| at.is_near(*aimed));
     aimed.filter(there).unwrap_or(now)
