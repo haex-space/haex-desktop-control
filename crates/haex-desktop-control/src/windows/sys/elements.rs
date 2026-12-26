@@ -13,22 +13,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, BSTR, Interface};
 
 use super::{RealPixels, reaches};
-use crate::elements::{self, Desk, Go};
+use crate::elements::{self, Desk, Go, LONGEST, MOST, cut, invalid, soon, took};
 use crate::error::Error;
 
 /// How long a program may take to answer one question, in milliseconds. One that hangs would hold up the thread for longer.
 const PATIENCE: u32 = 3000;
 /// How long a whole list may take before the rest is left out.
 const LONGEST_LIST: Duration = Duration::from_secs(5);
-/// How long a program may take until something it was asked for shows.
-const SOON: Duration = Duration::from_millis(500);
-/// A list has at most so many elements.
-const MOST: usize = 3000;
 /// How long a page may take to list itself.
 const PAGE: Duration = Duration::from_secs(2);
-/// Longer texts are cut.
-const LONGEST: usize = 4000;
-
 /// A window of the desktop. Windows gives its number to another one some time after it is gone, hence the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::windows) struct Window {
@@ -503,13 +496,6 @@ fn text(text: &BSTR) -> String {
     String::from_utf16_lossy(text)
 }
 
-fn cut(text: &str) -> String {
-    match text.char_indices().nth(LONGEST) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.into(),
-    }
-}
-
 /// Empty if the program gives none.
 ///
 /// SAFETY: only on the thread the element is from, and only with what `WANTED` holds.
@@ -670,45 +656,9 @@ impl Reach {
             self.is_same()?;
             go()?;
             way.SetValue(&BSTR::from(text)).map_err(failed)?;
-            // Some programs say yes and do nothing.
-            let Some(old) = before.filter(|old| old != text) else {
-                return Ok(());
-            };
-            let mut unknown = false;
-            let answered = soon(|| {
-                let now = value();
-                unknown = now.is_err();
-                now.map_or(true, |now| now != old)
-            });
-            if unknown {
-                Err(Error::system(
-                    "the program does not tell whether it took the text. Look before you go on",
-                ))
-            } else if answered {
-                Ok(())
-            } else {
-                Err(invalid(
-                    "the program did not take the text. Press the element and type or choose",
-                ))
-            }
+            took(before, text, || value().ok())
         }
     }
-}
-
-/// Gives a program a moment.
-fn soon(mut is: impl FnMut() -> bool) -> bool {
-    let end = Instant::now() + SOON;
-    while !is() {
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(SOON / 20);
-    }
-    true
-}
-
-fn invalid(what: &str) -> Error {
-    Error::InvalidStep { what: what.into() }
 }
 
 fn failed(error: windows::core::Error) -> Error {

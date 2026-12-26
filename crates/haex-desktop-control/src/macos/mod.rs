@@ -1,5 +1,6 @@
 //! macOS: the user allows each program once to see the screen and to operate it. Every movement tells who made it.
 
+mod elements;
 mod keys;
 mod programs;
 mod sys;
@@ -16,6 +17,7 @@ use crate::types::{
     Abilities, AccessOptions, Button, Element, ElementId, Key, Position, ScreenId, ScreenInfo,
     WindowId,
 };
+use elements::Elements;
 use sys::{Monitor, Place};
 use watch::Watcher;
 
@@ -23,8 +25,8 @@ pub(crate) struct Macos;
 
 const ABILITIES: Abilities = Abilities {
     picture: true,
-    elements: false,
-    element_positions: false,
+    elements: true,
+    element_positions: true,
     pointer: true,
     keyboard: true,
     open_program: true,
@@ -76,6 +78,7 @@ impl Backend for Macos {
         Ok(Box::new(Access {
             monitors: sys::monitors()?,
             watcher: Watcher::start()?,
+            elements: Elements::start()?,
             keys: Vec::new(),
             buttons: Vec::new(),
             found: None,
@@ -97,6 +100,7 @@ struct Clicked {
 struct Access {
     watcher: Watcher,
     monitors: Vec<Monitor>,
+    elements: Elements,
     /// The keys that are down, each with its code.
     keys: Vec<(Key, u16)>,
     buttons: Vec<Button>,
@@ -125,6 +129,16 @@ impl Access {
         now.into_iter()
             .find(|monitor| monitor.id == known.id)
             .ok_or_else(|| Error::system("the screen is no longer there"))
+    }
+
+    /// `now` are the screens as they are at the moment.
+    fn position(&self, now: &[Monitor], at: Place) -> Option<Position> {
+        self.monitors.iter().enumerate().find_map(|(index, known)| {
+            let monitor = now.iter().find(|monitor| monitor.id == known.id)?;
+            let (x, y) = monitor.pixel(at)?;
+            let screen = ScreenId(index as u32);
+            Some(Position { screen, x, y })
+        })
     }
 }
 
@@ -159,8 +173,14 @@ impl Screen for Access {
         Frame::new(monitor.width, monitor.height, pixels)
     }
 
-    async fn elements(&mut self, _window: Option<WindowId>) -> Result<Vec<Element>, Error> {
-        Err(no_elements())
+    async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error> {
+        let listed = self.elements.list(window).await?;
+        let now = sys::monitors()?;
+        let placed = listed.into_iter().map(|(element, middle)| Element {
+            position: middle.and_then(|at| self.position(&now, Place::from_units(at))),
+            ..element
+        });
+        Ok(placed.collect())
     }
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
@@ -176,14 +196,7 @@ impl Screen for Access {
         let Some(units) = self.watcher.watch.told.pointer() else {
             return Ok(None);
         };
-        let place = Place::from_units(units);
-        let now = sys::monitors()?;
-        Ok(self.monitors.iter().enumerate().find_map(|(index, known)| {
-            let monitor = now.iter().find(|monitor| monitor.id == known.id)?;
-            let (x, y) = monitor.pixel(place)?;
-            let screen = ScreenId(index as u32);
-            Some(Position { screen, x, y })
-        }))
+        Ok(self.position(&sys::monitors()?, Place::from_units(units)))
     }
 
     async fn button(&mut self, button: Button, press: Press) -> Result<(), Error> {
@@ -253,12 +266,17 @@ impl Screen for Access {
         sys::key(code, press, &held(&self.keys)).inspect_err(|_| self.keys.push((key, code)))
     }
 
-    async fn press_element(&mut self, _: ElementId, _: MayAct) -> Result<(), Error> {
-        Err(no_elements())
+    async fn press_element(&mut self, element: ElementId, may_act: MayAct) -> Result<(), Error> {
+        self.elements.press(element, may_act).await
     }
 
-    async fn set_element_text(&mut self, _: ElementId, _: &str, _: MayAct) -> Result<(), Error> {
-        Err(no_elements())
+    async fn set_element_text(
+        &mut self,
+        element: ElementId,
+        text: &str,
+        may_act: MayAct,
+    ) -> Result<(), Error> {
+        self.elements.set_text(element, text, may_act).await
     }
 
     async fn settled(&mut self) -> Result<(), Error> {
@@ -295,12 +313,6 @@ fn held(keys: &[(Key, u16)]) -> Vec<Key> {
 fn let_go(now: Place, aimed: Option<Place>, arrived: Option<Place>) -> Place {
     let there = |aimed: &Place| arrived.is_some_and(|at| at.is_near(*aimed));
     aimed.filter(there).unwrap_or(now)
-}
-
-fn no_elements() -> Error {
-    Error::Unsupported {
-        reason: "elements cannot be listed yet".into(),
-    }
 }
 
 #[cfg(test)]

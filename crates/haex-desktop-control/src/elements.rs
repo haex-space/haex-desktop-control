@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 
@@ -13,6 +13,13 @@ use crate::types::{Element, ElementId, WindowId};
 
 /// So many lists back, an element is still known. A program may make thousands of them.
 const LISTS: u64 = 20;
+
+/// A list has at most so many elements.
+pub(crate) const MOST: usize = 3000;
+/// Longer texts are cut.
+pub(crate) const LONGEST: usize = 4000;
+/// How long a program may take until something it was asked for shows.
+const SOON: Duration = Duration::from_millis(500);
 
 /// Holds the title of the window again.
 pub(crate) const TITLE_BAR: &str = "title bar";
@@ -72,6 +79,58 @@ pub(crate) struct Found<D: Desk> {
     pub(crate) press: bool,
     pub(crate) set_text: bool,
     pub(crate) middle: Option<(i32, i32)>,
+}
+
+pub(crate) fn cut(text: &str) -> String {
+    match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
+}
+
+/// Gives a program a moment.
+pub(crate) fn soon(mut is: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + SOON;
+    while !is() {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(SOON / 20);
+    }
+    true
+}
+
+pub(crate) fn invalid(what: &str) -> Error {
+    Error::InvalidStep { what: what.into() }
+}
+
+/// Whether a program took the text it was given: some say yes and do nothing. `before` is missing where it must not be read, and
+/// `now` gives nothing if the program does not tell.
+pub(crate) fn took(
+    before: Option<String>,
+    text: &str,
+    now: impl Fn() -> Option<String>,
+) -> Result<(), Error> {
+    let Some(old) = before.filter(|old| old != text) else {
+        return Ok(());
+    };
+    let mut unknown = false;
+    let answered = soon(|| {
+        let now = now();
+        unknown = now.is_none();
+        now.is_none_or(|now| now != old)
+    });
+    if unknown {
+        Err(Error::system(
+            "the program does not tell whether it took the text. Look before you go on",
+        ))
+    } else if answered {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the program did not take the text. Press the element and type or choose",
+        ))
+    }
 }
 
 type Job<D> = Box<dyn FnOnce(&mut Known<D>) + Send>;
@@ -385,6 +444,26 @@ mod tests {
             name: name.into(),
             middle: Some((x, 0)),
         }
+    }
+
+    #[test]
+    fn a_text_that_is_not_taken_is_noticed() {
+        let old = || Some("old".to_string());
+        assert!(took(old(), "new", || Some("new".into())).is_ok());
+        assert!(took(old(), "1", || Some("1,00".into())).is_ok());
+        assert!(took(old(), "old", old).is_ok());
+        assert!(took(None, "secret", || panic!("must not be read")).is_ok());
+        let kept = took(old(), "new", old);
+        assert!(matches!(kept, Err(Error::InvalidStep { .. })), "{kept:?}");
+        let unknown = took(old(), "new", || None);
+        assert!(matches!(unknown, Err(Error::System(_))), "{unknown:?}");
+    }
+
+    #[test]
+    fn long_texts_are_cut_between_characters() {
+        assert_eq!(cut("ä"), "ä");
+        let long = "ä".repeat(LONGEST + 1);
+        assert_eq!(cut(&long), "ä".repeat(LONGEST) + "…");
     }
 
     #[test]

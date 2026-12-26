@@ -4,7 +4,7 @@ Lets a program see the screen and operate pointer and keyboard, with a stop that
 approvals: those are the business of the program that uses it.
 
 **State**: the rules, a stand-in for tests, Linux with Wayland, Windows and, as a trial, macOS. The elements of windows,
-such as buttons and fields, can be listed and operated on Windows only. On every other system `system()` answers `Unsupported`.
+such as buttons and fields, can be listed and operated on Windows and macOS only. On every other system `system()` answers `Unsupported`.
 
 - **Linux** was tried on COSMIC only. It needs a portal that opens the direct way for input (`ConnectToEIS`) and tells where the
   pointer is, and `login1`, which tells when the screen is locked. Without `ei_text` there is no keyboard.
@@ -78,6 +78,12 @@ What it does not guarantee:
 - On macOS a key of a shortcut that is a character, such as the C of Command and C, is looked up on the main thread. A session
   works on a thread of its own, so the main thread has to run its event loop, as in every program with windows. Without it the
   step fails after a second and says so.
+- macOS leaves out the windows of the program that uses this library, and programs whose windows are all in the Dock. A closed menu
+  is listed by its name only: press it, and list again for its entries.
+- Browsers and programs made with Chromium or Electron list their page on macOS only for assistive tools. To list the elements of
+  such a window, the library tells the program that it is one. The program stays in that mode until it ends, which can make it slower.
+- When a program opens a menu or a question by a press, macOS often gets no answer until that is closed. The step then counts as
+  done after half a second.
 - On Windows a program may open behind the others when the system does not let it come to the front. Look before you go on.
 
 ## License
