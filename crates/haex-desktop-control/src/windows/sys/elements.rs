@@ -30,6 +30,7 @@ const LONGEST: usize = 4000;
 
 /// A window of the desktop. Windows gives its number to another one some time after it is gone, hence the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(test, derive(Default))]
 pub(in crate::windows) struct Window {
     number: isize,
     process: u32,
@@ -338,7 +339,7 @@ impl Automation {
         // SAFETY: as above.
         unsafe {
             let all = element.FindAllBuildCache(TreeScope_Children, &self.shown, &self.wanted)?;
-            (0..all.Length()?)
+            (0..all.Length()?.min(MOST as i32))
                 .rev()
                 .map(|index| all.GetElement(index))
                 .collect()

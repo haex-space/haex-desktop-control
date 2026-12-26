@@ -70,7 +70,7 @@ pub trait Screen: Send {
     /// Presses or releases a key.
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error>;
 
-    /// Presses an element by its own interface. Getting to it may take a while, so `may_act` is asked right before it is pressed.
+    /// Presses an element by its own interface. The program may do what belongs to it later than this returns. Getting to it may take a while, so `may_act` is asked right before it is pressed.
     async fn press_element(&mut self, element: ElementId, may_act: MayAct) -> Result<(), Error>;
 
     /// Gives an element a text by its own interface, with `may_act` as in [`press_element`](Self::press_element).

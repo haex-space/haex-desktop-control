@@ -162,20 +162,11 @@ enum Item {
     },
 }
 
-/// The name of an element and where its middle is.
-type Place = (String, Option<(i32, i32)>);
-
 /// What names a thing for the system.
 #[derive(PartialEq, Eq, Hash)]
 enum Number {
     Window(Window),
-    Element {
-        window: Window,
-        number: Vec<i32>,
-        kind: i32,
-        /// Name and place, only where several things have the same number: the wrong one must not be pressed.
-        apart: Option<Place>,
-    },
+    Element(Mark),
 }
 
 /// Lives on the thread, together with everything of the system.
@@ -183,6 +174,7 @@ struct Known {
     /// Goes before the system's interface does.
     items: HashMap<u64, Item>,
     ids: HashMap<Number, u64>,
+    marks: Marks,
     last: u64,
     lists: u64,
     automation: Automation,
@@ -193,6 +185,7 @@ impl Known {
         Self {
             items: HashMap::new(),
             ids: HashMap::new(),
+            marks: Marks::default(),
             last: 0,
             lists: 0,
             automation,
@@ -240,9 +233,15 @@ impl Known {
         };
         if let Some((window, found)) = inside {
             let of = WindowId(self.name(Number::Window(window), Item::Window(window)));
-            let mark = |one: &Found| (one.number.clone(), one.kind, (one.name.clone(), one.middle));
-            for (apart, one) in told_apart(found, mark) {
-                all.extend(self.take(window, of, apart, one));
+            let mark = |one: &Found| Mark {
+                window,
+                number: one.number.clone(),
+                kind: one.kind,
+                name: one.name.clone(),
+                middle: one.middle,
+            };
+            for (mark, one) in self.marks.tell_apart(found, mark) {
+                all.extend(self.take(mark, of, one));
             }
         }
         self.forget();
@@ -250,25 +249,19 @@ impl Known {
     }
 
     /// `None` for what only holds other elements together.
-    fn take(&mut self, window: Window, of: WindowId, apart: bool, found: Found) -> Option<Placed> {
+    fn take(&mut self, mark: Mark, of: WindowId, found: Found) -> Option<Placed> {
         let empty = found.name.trim().is_empty() && found.value.as_deref().unwrap_or("").is_empty();
         if found.kind == TITLE_BAR || empty && !found.press && !found.set_text && !found.secret {
             return None;
         }
         let item = Item::Element {
-            window,
+            window: mark.window,
             reach: found.element,
             list: self.lists,
         };
-        let number = Number::Element {
-            window,
-            number: found.number,
-            kind: found.kind,
-            apart: apart.then(|| (found.name.clone(), found.middle)),
-        };
         let ways = [(found.press, "press"), (found.set_text, "set text")];
         let element = Element {
-            id: ElementId(self.name(number, item)),
+            id: ElementId(self.name(Number::Element(mark), item)),
             window: of,
             role: role(found.kind, found.secret).into(),
             name: found.name,
@@ -292,28 +285,56 @@ impl Known {
         });
         let items = &self.items;
         self.ids.retain(|_, id| items.contains_key(id));
+        self.marks.shared.retain(|(window, ..)| window.is_there());
     }
 }
 
-/// Number, kind and place of an element.
-type Mark = (Vec<i32>, i32, Place);
+/// What the system says an element is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Mark {
+    window: Window,
+    number: Vec<i32>,
+    kind: i32,
+    name: String,
+    middle: Option<(i32, i32)>,
+}
 
-/// Leaves out what is there twice, as a menu that is found with its window and by itself. True where its number does not name
-/// it: some programs give several things the same one, or none.
-fn told_apart<T>(found: Vec<T>, mark: impl Fn(&T) -> Mark) -> Vec<(bool, T)> {
-    let mut places: HashMap<(Vec<i32>, i32), HashSet<Place>> = HashMap::new();
-    let mut once = Vec::new();
-    for one in found {
-        let (number, kind, place) = mark(&one);
-        if places.entry((number, kind)).or_default().insert(place) {
-            once.push(one);
+/// What an element is known by. A name that was given once must never lead to another element, because the wrong one would be
+/// pressed. So an element that is called something else is another one, and where several things have the same number, which
+/// some programs do, or none, the place counts too.
+#[derive(Default)]
+struct Marks {
+    /// Several things had this number at some time. It stays so when only one of them is left.
+    shared: HashSet<(Window, Vec<i32>, i32)>,
+}
+
+impl Marks {
+    /// Leaves out what is there twice, as a menu that is found with its window and by itself.
+    fn tell_apart<T>(&mut self, found: Vec<T>, mark: impl Fn(&T) -> Mark) -> Vec<(Mark, T)> {
+        let mut seen: HashMap<_, HashSet<_>> = HashMap::new();
+        let mut once = Vec::new();
+        for one in found {
+            let mark = mark(&one);
+            let number = (mark.window, mark.number.clone(), mark.kind);
+            let same = seen.entry(number.clone()).or_default();
+            if !same.insert((mark.name.clone(), mark.middle)) {
+                continue;
+            }
+            if same.len() > 1 || mark.number.is_empty() {
+                self.shared.insert(number);
+            }
+            once.push((mark, one));
         }
+        for (mark, _) in &mut once {
+            if !self
+                .shared
+                .contains(&(mark.window, mark.number.clone(), mark.kind))
+            {
+                mark.middle = None;
+            }
+        }
+        once
     }
-    let apart = |one: &T| {
-        let (number, kind, _) = mark(one);
-        number.is_empty() || places[&(number, kind)].len() > 1
-    };
-    once.into_iter().map(|one| (apart(&one), one)).collect()
 }
 
 fn shown(id: u64, window: Window) -> Element {
@@ -387,32 +408,53 @@ fn role(kind: i32, secret: bool) -> &'static str {
 mod tests {
     use super::*;
 
+    fn mark(number: &[i32], kind: i32, name: &str, x: i32) -> Mark {
+        Mark {
+            window: Window::default(),
+            number: number.to_vec(),
+            kind,
+            name: name.into(),
+            middle: Some((x, 0)),
+        }
+    }
+
+    /// Each with whether its place counts.
+    fn told(marks: &mut Marks, found: &[Mark]) -> Vec<(String, bool)> {
+        let told = marks.tell_apart(found.to_vec(), Clone::clone);
+        told.into_iter()
+            .map(|(mark, _)| (mark.name, mark.middle.is_some()))
+            .collect()
+    }
+
     #[test]
     fn things_with_the_same_number_are_told_apart() {
-        let mark = |number: &[i32], kind, name: &str, x| -> Mark {
-            (number.to_vec(), kind, (name.into(), Some((x, 0))))
-        };
-        let found = vec![
+        let found = [
             mark(&[1], 0, "Save", 0),
-            mark(&[2], 0, "Open", 0),
+            mark(&[2], 0, "Delete", 0),
             mark(&[2], 0, "Delete", 9),
             mark(&[2], 1, "another kind", 0),
             mark(&[1], 0, "Save", 0),
             mark(&[], 0, "without a number", 0),
         ];
-        let told = told_apart(found, Clone::clone);
-        let told: Vec<_> = told
-            .iter()
-            .map(|(apart, (_, _, (name, _)))| (&**name, *apart))
-            .collect();
         let expected = [
             ("Save", false),
-            ("Open", true),
+            ("Delete", true),
             ("Delete", true),
             ("another kind", false),
             ("without a number", true),
         ];
-        assert_eq!(told, expected);
+        let expected = expected.map(|(name, place)| (name.to_owned(), place));
+        assert_eq!(told(&mut Marks::default(), &found), expected);
+    }
+
+    /// Otherwise the one that is left would take over the name of the first.
+    #[test]
+    fn a_number_that_was_shared_once_stays_so() {
+        let mut marks = Marks::default();
+        let (first, second) = (mark(&[7], 0, "Delete", 0), mark(&[7], 0, "Delete", 9));
+        assert!(!told(&mut marks, std::slice::from_ref(&first))[0].1);
+        told(&mut marks, &[first, second.clone()]);
+        assert!(told(&mut marks, &[second])[0].1);
     }
 
     #[test]

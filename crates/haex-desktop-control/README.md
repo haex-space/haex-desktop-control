@@ -59,8 +59,8 @@ What it does not guarantee:
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
 - Windows lets nobody operate a program with higher rights, for example one started as administrator. Such a step fails and says
   so, and while such a window is in front, so does every other one.
-- What a program tells of its elements is its own word. A program may list none, take a press and do nothing, or give a password
-  field that it does not mark as one.
+- What a program tells of its elements is its own word. A program may list none, take a press and do nothing or do it only later, also after
+  a stop, or give a password field that it does not mark as one.
 - An element is operated only while it still has the name it was listed with. Unlike a click, this does not look at the place on
   the screen.
 - A list leaves out what is scrolled away and ends after 3000 elements or 5 seconds. A program that does not answer holds a call
