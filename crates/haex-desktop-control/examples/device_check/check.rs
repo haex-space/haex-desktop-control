@@ -10,7 +10,7 @@ use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy, OwnedDisplayHandle};
-use winit::keyboard::{Key as WindowKey, NamedKey};
+use winit::keyboard::{Key as WindowKey, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 type Failure = Box<dyn std::error::Error>;
@@ -39,7 +39,15 @@ fn in_a_virtual_machine() -> bool {
     maker.is_ok_and(|maker| String::from_utf8_lossy(&maker.stdout).contains("QEMU"))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn in_a_virtual_machine() -> bool {
+    let told = std::process::Command::new("sysctl")
+        .args(["-n", "kern.hv_vmm_present"])
+        .output();
+    told.is_ok_and(|told| told.stdout.trim_ascii() == b"1")
+}
+
+#[cfg(target_os = "linux")]
 fn in_a_virtual_machine() -> bool {
     std::process::Command::new("systemd-detect-virt")
         .args(["--vm", "--quiet"])
@@ -59,6 +67,9 @@ struct Seen {
     releases: Vec<(f64, f64)>,
     wheel: (f64, f64),
     text: String,
+    held: ModifiersState,
+    /// Every key that went down, with what was held then.
+    keys: Vec<(ModifiersState, WindowKey)>,
     last_key: Option<Instant>,
     first_move: Option<Instant>,
 }
@@ -197,6 +208,7 @@ impl ApplicationHandler<Order> for App {
                 seen.wheel.0 += x;
                 seen.wheel.1 += y;
             }
+            WindowEvent::ModifiersChanged(held) => seen.held = held.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.logical_key == WindowKey::Named(NamedKey::Escape) {
                     seen.stop();
@@ -204,6 +216,8 @@ impl ApplicationHandler<Order> for App {
                 }
                 seen.last_key = Some(now);
                 if event.state == ElementState::Pressed && !event.repeat {
+                    let held = seen.held;
+                    seen.keys.push((held, event.logical_key.clone()));
                     seen.text
                         .push_str(event.text.as_deref().unwrap_or_default());
                 }
@@ -339,12 +353,14 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
     if points.len() != MARKS.len() {
         return Err(format!("only {} of {} marks found", points.len(), MARKS.len()).into());
     }
-    clicks(seen, &session, first.id, &points).await?;
+    let many = if stress { 500 } else { 100 };
+    clicks(seen, &session, first.id, &points, many).await?;
     pointer_in_picture(seen, &session, screen, points[2]).await?;
     // Only the last picture counts.
     let last = picture(&session, screen).await?;
     others(seen, &session, last.id, &points).await?;
     text(seen, &session).await?;
+    shortcut(seen, &session).await?;
     let session = if stress {
         long_text(seen, &session).await?;
         stops(seen, session).await?
@@ -361,11 +377,14 @@ async fn clicks(
     session: &Session,
     picture: PictureId,
     points: &[Point],
+    many: usize,
 ) -> Result<(), Failure> {
     let wanted = marks(lock(seen).size);
     let (mut exact, mut worst, mut wrong) = (0, 0.0_f64, 0);
+    let mut slowest = Duration::ZERO;
+    let all = lock(seen).clicks.len();
     let begun = Instant::now();
-    for index in 0..100 {
+    for index in 0..many {
         let mark = index * 2 % points.len();
         let before = lock(seen).clicks.len();
         act(
@@ -375,6 +394,13 @@ async fn clicks(
             Some(picture),
         )
         .await?;
+        // A window that is busy gets it later; that is told, but it is not lost.
+        let sent = Instant::now();
+        while lock(seen).clicks.len() == before && sent.elapsed() < Duration::from_secs(2) {
+            pause(5).await;
+        }
+        slowest = slowest.max(sent.elapsed());
+        // For one that should not come.
         pause(40).await;
         let seen = lock(seen);
         match seen.clicks[before..] {
@@ -384,12 +410,19 @@ async fn clicks(
                 worst = worst.max(off);
                 exact += usize::from(off <= 3.0);
             }
-            _ => wrong += 1,
+            _ => {
+                wrong += 1;
+                println!("click {index}: the window got {:?}", &seen.clicks[before..]);
+            }
         }
     }
-    let each = begun.elapsed() / 100;
+    let each = begun.elapsed() / many as u32;
     println!(
-        "100 clicks: {exact} on the mark, {wrong} not exactly once, {worst:.1} px off at most, {each:?} each"
+        "{many} clicks: {exact} on the mark, {wrong} not exactly once, {worst:.1} px off at most, {each:?} each"
+    );
+    println!(
+        "the window got {} of them, the slowest {slowest:?} after the step",
+        lock(seen).clicks.len() - all
     );
     Ok(())
 }
@@ -471,6 +504,25 @@ async fn text(seen: &Shared, session: &Session) -> Result<(), Failure> {
     pause(500).await;
     let got = lock(seen).text.clone();
     println!("text complete: {}, {took:?}, got {got:?}", got == TEXT);
+    Ok(())
+}
+
+/// The window does nothing with it.
+async fn shortcut(seen: &Shared, session: &Session) -> Result<(), Failure> {
+    let (with, held) = if cfg!(target_os = "macos") {
+        (Key::Super, ModifiersState::SUPER)
+    } else {
+        (Key::Control, ModifiersState::CONTROL)
+    };
+    lock(seen).keys.clear();
+    let step = Step::Keys {
+        keys: vec![with, Key::Character('a')],
+    };
+    act(seen, session, &[step], None).await?;
+    pause(300).await;
+    let got = std::mem::take(&mut lock(seen).keys);
+    let wanted = (held, WindowKey::Character("a".into()));
+    println!("shortcut: {}, got {got:?}", got.contains(&wanted));
     Ok(())
 }
 
