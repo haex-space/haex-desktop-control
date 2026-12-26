@@ -78,6 +78,7 @@ impl Backend for Macos {
             watcher: Watcher::start()?,
             keys: Vec::new(),
             buttons: Vec::new(),
+            found: None,
             aimed: None,
             clicked: None,
         }))
@@ -99,6 +100,8 @@ struct Access {
     /// The keys that are down, each with its code.
     keys: Vec<(Key, u16)>,
     buttons: Vec<Button>,
+    /// The code of the key that goes down next.
+    found: Option<(Key, u16)>,
     /// Where the last movement went.
     aimed: Option<Place>,
     clicked: Option<Clicked>,
@@ -205,6 +208,9 @@ impl Screen for Access {
             });
             // Noted first, so that a release follows whatever becomes of it.
             self.buttons.push(button);
+        } else {
+            let arrived = self.watcher.watch.told.pointer().map(Place::from_units);
+            at = let_go(at, self.aimed, arrived);
         }
         let count = self.clicked.as_ref().map_or(1, |last| last.count);
         sys::button(button, press, at, count)?;
@@ -222,10 +228,18 @@ impl Screen for Access {
         sys::text(text)
     }
 
+    async fn find_key(&mut self, key: Key) -> Result<(), Error> {
+        self.found = None;
+        self.found = Some((key, keys::find(key, &held(&self.keys)).await?));
+        Ok(())
+    }
+
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error> {
-        let held = |keys: &[(Key, u16)]| keys.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         if press == Press::Down {
-            let code = keys::find(key, &held(&self.keys)).await?;
+            let code = match self.found.take() {
+                Some((found, code)) if found == key => code,
+                _ => keys::find(key, &held(&self.keys)).await?,
+            };
             self.keys.push((key, code));
             return sys::key(code, press, &held(&self.keys));
         }
@@ -258,13 +272,45 @@ impl Screen for Access {
         Ok(())
     }
 
+    fn input_outlives_sharing(&self) -> bool {
+        // What goes to the system and what tells of it are two ways.
+        true
+    }
+
     async fn open_program(&mut self, name: &str, may_start: MayAct) -> Result<(), Error> {
         programs::open(name, may_start).await
     }
 }
 
+fn held(keys: &[(Key, u16)]) -> Vec<Key> {
+    keys.iter().map(|(key, _)| *key).collect()
+}
+
+/// Where a button goes up. While the pointer is where the agent took it, that is the place that was checked, also if the user
+/// takes it away in this moment. Otherwise something was broken off, and it goes up where the pointer is.
+fn let_go(now: Place, aimed: Option<Place>, arrived: Option<Place>) -> Place {
+    let there = |aimed: &Place| arrived.is_some_and(|at| at.is_near(*aimed));
+    aimed.filter(there).unwrap_or(now)
+}
+
 fn no_elements() -> Error {
     Error::Unsupported {
         reason: "elements cannot be listed yet".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_button_goes_up_at_the_checked_place_unless_the_user_took_the_pointer() {
+        let at = |x| Place::from_units((x * sys::UNITS, 0));
+        let goes_up = |aimed, arrived| let_go(at(500), aimed, arrived).units();
+        assert_eq!(goes_up(Some(at(100)), Some(at(101))), at(100).units());
+        // The user was noticed, or the movement did not arrive.
+        assert_eq!(goes_up(Some(at(100)), None), at(500).units());
+        assert_eq!(goes_up(Some(at(100)), Some(at(50))), at(500).units());
+        assert_eq!(goes_up(None, None), at(500).units());
     }
 }

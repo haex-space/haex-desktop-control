@@ -351,6 +351,27 @@ async fn the_pause_after_a_text_outlives_its_series() {
     assert_eq!(desk.screen.inputs().len(), 2);
 }
 
+/// Which key writes a character is asked of the system, which may take a while.
+#[tokio::test]
+async fn no_key_goes_down_into_a_question_to_the_user() {
+    let mut desk = desk();
+    let (hold, held) = std::sync::mpsc::channel();
+    let path = desk.directory.path().to_owned();
+    desk.screen.while_searching(move |_| {
+        let taken = crate::DeviceHold::take_in(&path).expect("it can be held");
+        hold.send(taken).expect("the test waits");
+    });
+    let keys = [Step::Keys {
+        keys: vec![Key::Character('x')],
+    }];
+    let report = desk.hands.run(&keys, None).await;
+    assert_eq!(failure(&report), Some((0, "paused")));
+    assert_eq!(desk.screen.inputs(), []);
+    drop(held);
+    let report = desk.hands.run(&keys, None).await;
+    assert_eq!(failure(&report), None);
+}
+
 /// Else others would be told that nothing comes any more, and then the text would come.
 #[tokio::test(start_paused = true)]
 async fn an_access_with_something_still_on_its_way_is_given_up() {

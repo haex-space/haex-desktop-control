@@ -126,6 +126,8 @@ pub(crate) struct Hands {
     text_from: Option<tokio::time::Instant>,
     /// A piece of text was sent and not answered.
     typing: bool,
+    /// Steps were begun, and the system has not confirmed since that everything got through.
+    unconfirmed: bool,
     last: Option<Remembered>,
 }
 
@@ -139,6 +141,7 @@ impl Hands {
             held: Vec::new(),
             text_from: None,
             typing: false,
+            unconfirmed: false,
             last: None,
         }
     }
@@ -208,6 +211,7 @@ impl Hands {
                 changed: None,
             };
         }
+        self.unconfirmed = true;
         let mut done = 0;
         let mut failed = None;
         for step in steps {
@@ -453,6 +457,11 @@ impl Hands {
 
     async fn press(&mut self, what: Held) -> Result<(), Error> {
         self.may_act().await?;
+        if let Held::Key(key) = what {
+            self.screen.find_key(key).await?;
+            // That may have taken long.
+            self.may_act().await?;
+        }
         // Noted first: if the call is given up halfway, it may have been pressed all the same.
         self.held.push(what);
         self.send(what, Press::Down).await
@@ -484,7 +493,8 @@ impl Hands {
                 return Err(self.give_up(error));
             }
         }
-        if !self.control.has_screen() {
+        let gone = !self.control.has_screen();
+        if gone && !(self.unconfirmed && self.screen.input_outlives_sharing()) {
             // The way to the system is gone, and with it what was still on it.
             return Ok(());
         }
@@ -492,6 +502,7 @@ impl Hands {
         if let Err(error) = settled.unwrap_or_else(|_| Err(Error::system("no answer"))) {
             return Err(self.give_up(error));
         }
+        self.unconfirmed = false;
         if self.typing {
             self.text_typed();
         }
@@ -501,6 +512,8 @@ impl Hands {
     fn give_up(&mut self, error: Error) -> Error {
         tracing::warn!(%error, "something held or sent did not get through, the access is given up");
         self.held.clear();
+        // It is known now that nobody will confirm it.
+        self.unconfirmed = false;
         self.control.lose_screen();
         self.control.leave_unreleased();
         self.control.stop();

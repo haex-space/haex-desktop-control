@@ -87,7 +87,8 @@ impl Told {
             state.elsewhere = None;
             if own {
                 state.arrived = Some(to);
-                state.sent = None;
+                // A report may come late, when the next movement is on its way already.
+                state.sent = state.sent.filter(|sent| !self.near(*sent, to));
                 state.rest = Some(to);
                 false
             } else {
@@ -206,6 +207,19 @@ mod tests {
         assert!(!watch.seen(now + UNTOLD, (600, 500)));
         assert!(watch.seen(now + 2 * UNTOLD, (600, 500)));
         assert_eq!(watch.pointer(), None);
+    }
+
+    #[test]
+    fn a_late_report_says_nothing_about_the_next_movement() {
+        let now = Instant::now();
+        assert!(!after(|watch| {
+            watch.sent((300, 300));
+            watch.sent((500, 500));
+            watch.moved((300, 300), true);
+            // Nothing tells of the second one.
+            watch.seen(now, (500, 500));
+            watch.seen(now + UNTOLD, (500, 500));
+        }));
     }
 
     #[test]
