@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 
-use crate::backend::{Backend, MayStart, Press, Reports, Screen};
+use crate::backend::{Backend, MayAct, Press, Reports, Screen};
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::types::{
@@ -241,7 +241,14 @@ impl StandIn {
         world.script.push((at, Box::new(what)));
     }
 
-    /// Something happens while the next program is searched, before it opens.
+    fn meanwhile(&self) {
+        let meanwhile = self.world().while_searching.take();
+        if let Some(what) = meanwhile {
+            what(self);
+        }
+    }
+
+    /// Something happens while the next program or element is searched, before it is opened or operated.
     pub fn while_searching(&self, what: impl FnOnce(&Self) + Send + 'static) {
         self.world().while_searching = Some(Box::new(what));
     }
@@ -510,8 +517,10 @@ impl Screen for StandIn {
         Ok(())
     }
 
-    async fn press_element(&mut self, element: ElementId) -> Result<(), Error> {
+    async fn press_element(&mut self, element: ElementId, may_act: MayAct) -> Result<(), Error> {
         self.answer().await;
+        self.meanwhile();
+        may_act()?;
         let mut world = self.world();
         if let Some(at) = world.windows.iter().position(|(id, _)| id.0 == element.0) {
             let window = world.windows.remove(at);
@@ -526,8 +535,15 @@ impl Screen for StandIn {
         Ok(())
     }
 
-    async fn set_element_text(&mut self, element: ElementId, text: &str) -> Result<(), Error> {
+    async fn set_element_text(
+        &mut self,
+        element: ElementId,
+        text: &str,
+        may_act: MayAct,
+    ) -> Result<(), Error> {
         self.answer().await;
+        self.meanwhile();
+        may_act()?;
         let mut world = self.world();
         let field = world.fields.iter_mut().find(|field| field.id == element);
         field.ok_or(Error::ElementGone)?.text = text.into();
@@ -539,12 +555,9 @@ impl Screen for StandIn {
         Ok(())
     }
 
-    async fn open_program(&mut self, name: &str, may_start: MayStart) -> Result<(), Error> {
+    async fn open_program(&mut self, name: &str, may_start: MayAct) -> Result<(), Error> {
         self.answer().await;
-        let meanwhile = self.world().while_searching.take();
-        if let Some(what) = meanwhile {
-            what(self);
-        }
+        self.meanwhile();
         let matches: Vec<String> = {
             let world = self.world();
             let programs = world.programs.iter();

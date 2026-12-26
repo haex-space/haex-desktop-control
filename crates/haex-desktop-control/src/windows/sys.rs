@@ -1,5 +1,7 @@
-//! Every call to Windows, each in a function that is safe to call. Nothing outside this file is unsafe.
+//! Every call to Windows, each in a function that is safe to call. Nothing outside this file and its parts is unsafe.
 #![allow(unsafe_code)]
+
+pub(super) mod elements;
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -587,12 +589,35 @@ unsafe extern "system" fn heard(window: HWND, kind: u32, what: WPARAM, more: LPA
     unsafe { DefWindowProcW(window, kind, what, more) }
 }
 
+fn foreign(what: u32) -> watch::Foreign {
+    match what {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+            watch::Foreign::Down(what)
+        }
+        WM_LBUTTONUP => watch::Foreign::Up(WM_LBUTTONDOWN),
+        WM_RBUTTONUP => watch::Foreign::Up(WM_RBUTTONDOWN),
+        WM_MBUTTONUP => watch::Foreign::Up(WM_MBUTTONDOWN),
+        WM_XBUTTONUP => watch::Foreign::Up(WM_XBUTTONDOWN),
+        _ => watch::Foreign::Other,
+    }
+}
+
 unsafe extern "system" fn pointer(code: i32, what: WPARAM, more: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32 && what.0 == WM_MOUSEMOVE as usize {
+    if code == HC_ACTION as i32 {
         // SAFETY: with this code, Windows hands over a pointer to this structure.
         let told = unsafe { *(more.0 as *const MSLLHOOKSTRUCT) };
-        let own = told.flags & LLMHF_INJECTED != 0 && told.dwExtraInfo == MARK;
-        watch::here(|watch| watch.moved((told.pt.x, told.pt.y), own));
+        let program = told.flags & LLMHF_INJECTED != 0;
+        let own = program && told.dwExtraInfo == MARK;
+        if program
+            && !own
+            && watch::here(|watch| watch.holds_back(foreign(what.0 as u32))) == Some(true)
+        {
+            // Goes no further.
+            return LRESULT(1);
+        }
+        if what.0 == WM_MOUSEMOVE as usize {
+            watch::here(|watch| watch.moved((told.pt.x, told.pt.y), own));
+        }
     }
     // SAFETY: hands on what came in.
     unsafe { CallNextHookEx(None, code, what, more) }

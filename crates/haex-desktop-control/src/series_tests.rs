@@ -160,6 +160,32 @@ async fn no_program_starts_into_a_question_to_the_user() {
     assert_eq!(failure(&report), None);
 }
 
+/// It may also come while an element is reached, which takes long in a program that is slow.
+#[tokio::test]
+async fn no_element_is_operated_into_a_question_to_the_user() {
+    let mut desk = desk();
+    let element = desk.field;
+    let steps = [
+        Step::PressElement { element },
+        Step::SetElementText {
+            element,
+            text: "never".into(),
+        },
+    ];
+    for step in steps {
+        let (hold, held) = std::sync::mpsc::channel();
+        let path = desk.directory.path().to_owned();
+        desk.screen.while_searching(move |_| {
+            let taken = crate::DeviceHold::take_in(&path).expect("it can be held");
+            hold.send(taken).expect("the test waits");
+        });
+        let report = desk.hands.run(std::slice::from_ref(&step), None).await;
+        assert_eq!(failure(&report), Some((0, "paused")));
+        drop(held);
+    }
+    assert_eq!(desk.screen.text(element), "");
+}
+
 #[tokio::test]
 async fn with_shift_the_case_of_a_key_does_not_matter() {
     let mut desk = desk();
