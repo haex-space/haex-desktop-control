@@ -388,6 +388,15 @@ async fn text_edit(session: &Session, folder: &std::path::Path) -> Done {
     if !matches!(late, Err(Error::ElementGone)) {
         return Err(format!("an entry of a closed menu answered {late:?}").into());
     }
+    // What is typed after a field was pressed goes there, also if its window was behind.
+    press(session, one(&behind, "text field", "")?.id).await?;
+    act(session, Step::Type { text: "42".into() }).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (now, _) = list(session, second).await?;
+    let typed = one(&now, "text field", "")?.value.clone();
+    if !typed.as_ref().is_some_and(|text| text.contains("42")) {
+        return Err(format!("the field of the window behind holds {typed:?}").into());
+    }
     Ok(format!(
         "{} elements in {took:?}, to the front in {raised:?}, menu opened in {opened:?}, chosen in {chosen:?}, in the menu of the right button in {right:?}",
         all.len()
