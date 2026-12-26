@@ -59,8 +59,7 @@ impl Window {
     }
 
     fn is_front(self) -> bool {
-        // SAFETY: only asks.
-        unsafe { GetForegroundWindow() == self.handle() }
+        in_front() == self.handle()
     }
 }
 
@@ -71,10 +70,15 @@ fn process(window: HWND) -> u32 {
     process
 }
 
+/// Windows may name a part of the window instead, as with the menu bar of Notepad.
+fn in_front() -> HWND {
+    // SAFETY: only asks. Without a window it gives none.
+    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }
+}
+
 /// The window the user works in.
 fn front() -> Option<Window> {
-    // SAFETY: only asks.
-    let window = unsafe { GetForegroundWindow() };
+    let window = in_front();
     (!window.is_invalid()).then(|| Window::of(window))
 }
 
@@ -189,8 +193,9 @@ pub(in crate::windows) struct Automation {
 
 /// Asked for with the whole list at once: each question to a program costs time. The value is not among them, so that the
 /// content of a password field never gets here.
-const WANTED: [UIA_PROPERTY_ID; 19] = [
+const WANTED: [UIA_PROPERTY_ID; 20] = [
     UIA_RuntimeIdPropertyId,
+    UIA_IsOffscreenPropertyId,
     UIA_ControlTypePropertyId,
     UIA_NamePropertyId,
     UIA_FrameworkIdPropertyId,
@@ -234,9 +239,24 @@ impl Desk for Automation {
                 for property in WANTED {
                     wanted.AddProperty(property)?;
                 }
+                // The menus of newer programs, such as Notepad, are in a window that claims to be hidden while they are open.
+                let popup = system.CreateAndCondition(
+                    &system.CreatePropertyCondition(
+                        UIA_ControlTypePropertyId,
+                        &UIA_WindowControlTypeId.0.into(),
+                    )?,
+                    &system.CreatePropertyCondition(
+                        UIA_ClassNamePropertyId,
+                        &BSTR::from("Popup").into(),
+                    )?,
+                )?;
                 let shown = system.CreateAndCondition(
                     &system.ControlViewCondition()?,
-                    &system.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &false.into())?,
+                    &system.CreateOrCondition(
+                        &system
+                            .CreatePropertyCondition(UIA_IsOffscreenPropertyId, &false.into())?,
+                        &popup,
+                    )?,
                 )?;
                 Ok((wanted, shown))
             };
@@ -348,6 +368,11 @@ impl Automation {
                     tracing::warn!("a window has more elements than can be listed");
                     break;
                 }
+                // A popup that claims to be hidden is only the way to what it shows.
+                if element.CachedIsOffscreen().is_ok_and(BOOL::as_bool) {
+                    open.extend(self.children(&element).unwrap_or_default());
+                    continue;
+                }
                 // One that goes away meanwhile is left out.
                 let Ok(one) = found(element.clone(), end) else {
                     continue;
@@ -367,7 +392,7 @@ impl Automation {
         }
     }
 
-    /// Those that are shown, the last one first.
+    /// Those that are shown, and popups that may hold some, the last one first.
     ///
     /// SAFETY: only on the thread the element is from.
     unsafe fn children(
@@ -536,7 +561,7 @@ fn click(button: HWND) -> bool {
     // SAFETY: the message holds nothing that could go away.
     unsafe {
         // Elsewhere than in front, a button may ignore it.
-        GetAncestor(button, GA_ROOT) == GetForegroundWindow()
+        GetAncestor(button, GA_ROOT) == in_front()
             && PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0)).is_ok()
     }
 }
