@@ -115,6 +115,11 @@ impl Drop for Access {
 }
 
 impl Access {
+    /// A click after the pointer was elsewhere is a new one, also if it comes back in time for a double click.
+    fn leave_click(&mut self, to: Place) {
+        self.clicked.take_if(|last| !last.at.is_near(to));
+    }
+
     /// The screen as it is now: the user may have changed its size or its place.
     fn monitor(&self, screen: ScreenId) -> Result<Monitor, Error> {
         let known = self.monitors.get(screen.0 as usize);
@@ -166,6 +171,9 @@ impl Screen for Access {
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
         let place = self.monitor(to.screen)?.place(to.x, to.y);
         self.aimed = Some(place);
+        if self.buttons.is_empty() {
+            self.leave_click(place);
+        }
         let told = &self.watcher.watch.told;
         let before = told.sent(place.units());
         sys::move_pointer(place, self.buttons.last().copied())
@@ -187,6 +195,10 @@ impl Screen for Access {
     }
 
     async fn button(&mut self, button: Button, press: Press) -> Result<(), Error> {
+        // It never went down, because the user has the pointer. Letting go now would end what the user drags.
+        if press == Press::Up && !self.buttons.contains(&button) {
+            return Ok(());
+        }
         let mut at = sys::pointer()?;
         if press == Press::Down {
             // The place was checked, and wherever the user took the pointer since then was not.
@@ -219,6 +231,8 @@ impl Screen for Access {
         sys::button(button, press, at, count)?;
         if press == Press::Up {
             self.buttons.retain(|down| *down != button);
+            // After a drag.
+            self.leave_click(at);
         }
         Ok(())
     }
