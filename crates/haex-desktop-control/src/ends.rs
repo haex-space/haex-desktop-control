@@ -34,7 +34,7 @@ impl Ends {
     }
 
     /// Nobody has the access any more: that it ends now is no news for its last session.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn forget(&self) {
         self.state().reports = None;
     }

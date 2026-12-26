@@ -67,6 +67,12 @@ pub trait Screen: Send {
     /// Types a short text without line ends, in one go. No key stays down after it.
     async fn type_text(&mut self, text: &str) -> Result<(), Error>;
 
+    /// Finds out what the system needs to press a key, where that may take a while. It is asked right before the key goes down,
+    /// together with the keys that are down already, and whether the key may go down is asked after it.
+    async fn find_key(&mut self, _key: Key) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Presses or releases a key.
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error>;
 
@@ -85,6 +91,12 @@ pub trait Screen: Send {
     /// Returns when no input that was sent is on its way any more, also of calls that were given up. What a program was told to do
     /// with an element is no input: only the program knows when it does it.
     async fn settled(&mut self) -> Result<(), Error>;
+
+    /// Whether input that was sent may still arrive after the sharing has ended. Then [`settled`](Self::settled) is asked also
+    /// after that, and an answer that does not come counts as input nobody knows of.
+    fn input_outlives_sharing(&self) -> bool {
+        false
+    }
 
     /// Opens the one program with this name. Finding it may take a while, so `may_start` is asked right before it starts.
     /// The start itself may wait too, for example for a question of the system to the user. It must not hold up this thread.

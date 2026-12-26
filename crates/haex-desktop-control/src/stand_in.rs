@@ -78,6 +78,8 @@ struct World {
     background: u8,
     refuses: bool,
     hangs: bool,
+    /// The system tells nothing any more, although it still takes input.
+    silent: bool,
     reports: Option<Reports>,
     /// How many accesses were given out, and up to which one the sharing has ended.
     accesses: u64,
@@ -203,6 +205,12 @@ impl StandIn {
         self.world().hangs = hangs;
     }
 
+    /// The system no longer tells what becomes of the input it takes, which ends the sharing.
+    pub fn fall_silent(&self) {
+        self.world().silent = true;
+        self.end_sharing();
+    }
+
     /// The user moves the pointer.
     pub fn user_moves(&self, x: f64, y: f64) {
         self.world().pointer = (x, y);
@@ -248,7 +256,7 @@ impl StandIn {
         }
     }
 
-    /// Something happens while the next program or element is searched, before it is opened or operated.
+    /// Something happens while the next program, element or key is searched, before it is opened, operated or pressed.
     pub fn while_searching(&self, what: impl FnOnce(&Self) + Send + 'static) {
         self.world().while_searching = Some(Box::new(what));
     }
@@ -511,6 +519,12 @@ impl Screen for StandIn {
         Ok(())
     }
 
+    async fn find_key(&mut self, _: Key) -> Result<(), Error> {
+        self.answer().await;
+        self.meanwhile();
+        Ok(())
+    }
+
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error> {
         self.answer().await;
         self.take(Input::Key(key, press));
@@ -552,7 +566,14 @@ impl Screen for StandIn {
 
     async fn settled(&mut self) -> Result<(), Error> {
         self.answer().await;
+        if self.world().silent {
+            return Err(Error::system("nothing tells of the input"));
+        }
         Ok(())
+    }
+
+    fn input_outlives_sharing(&self) -> bool {
+        self.world().silent
     }
 
     async fn open_program(&mut self, name: &str, may_start: MayAct) -> Result<(), Error> {

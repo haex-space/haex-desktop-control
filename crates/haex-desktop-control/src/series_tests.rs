@@ -292,7 +292,7 @@ async fn nothing_follows_a_stop_between_two_keys() {
     desk.screen.after_inputs(7, move |_| control.stop());
     let report = desk.hands.run(&letters(&"x".repeat(5000)), None).await;
     assert_eq!(failure(&report), Some((3, "stopped")));
-    desk.hands.release_all().await;
+    let _ = desk.hands.release_all().await;
     let inputs = desk.screen.inputs();
     assert_eq!(inputs.len(), 8, "only the release follows");
     assert_eq!(inputs[7], Input::Key(Key::Character('x'), Press::Up));
@@ -351,18 +351,39 @@ async fn the_pause_after_a_text_outlives_its_series() {
     assert_eq!(desk.screen.inputs().len(), 2);
 }
 
+/// Which key writes a character is asked of the system, which may take a while.
+#[tokio::test]
+async fn no_key_goes_down_into_a_question_to_the_user() {
+    let mut desk = desk();
+    let (hold, held) = std::sync::mpsc::channel();
+    let path = desk.directory.path().to_owned();
+    desk.screen.while_searching(move |_| {
+        let taken = crate::DeviceHold::take_in(&path).expect("it can be held");
+        hold.send(taken).expect("the test waits");
+    });
+    let keys = [Step::Keys {
+        keys: vec![Key::Character('x')],
+    }];
+    let report = desk.hands.run(&keys, None).await;
+    assert_eq!(failure(&report), Some((0, "paused")));
+    assert_eq!(desk.screen.inputs(), []);
+    drop(held);
+    let report = desk.hands.run(&keys, None).await;
+    assert_eq!(failure(&report), None);
+}
+
 /// Else others would be told that nothing comes any more, and then the text would come.
 #[tokio::test(start_paused = true)]
 async fn an_access_with_something_still_on_its_way_is_given_up() {
     let mut desk = desk();
-    desk.hands.release_all().await;
+    assert_eq!(desk.hands.release_all().await, Ok(()));
     assert!(desk.control.has_screen());
     desk.screen.hang(true);
     let text = [typed("x")];
     let series = desk.hands.run(&text, None);
     let given_up = tokio::time::timeout(Duration::from_millis(1), series).await;
     assert!(given_up.is_err());
-    desk.hands.release_all().await;
+    assert!(desk.hands.release_all().await.is_err());
     assert!(!desk.control.has_screen());
 }
 
@@ -402,7 +423,7 @@ async fn the_user_who_moves_the_pointer_pauses_a_drag() {
         }])
         .await;
     assert_eq!(failure(&report), Some((0, "paused")));
-    desk.hands.release_all().await;
+    let _ = desk.hands.release_all().await;
     assert!(!desk.screen.holds_anything());
 }
 
@@ -418,7 +439,7 @@ async fn nothing_goes_through_while_somebody_holds_the_device() {
     let report = desk.hands.run(&letters("abcdef"), None).await;
     let hold = holds.recv().expect("it was taken").expect("it is held");
     assert_eq!(failure(&report), Some((2, "paused")));
-    desk.hands.release_all().await;
+    let _ = desk.hands.release_all().await;
     assert_eq!(desk.screen.inputs().len(), 4, "only the release followed");
     assert_eq!(
         desk.hands.look(Look::default()).await.err(),
@@ -439,7 +460,7 @@ async fn an_access_that_cannot_release_a_key_is_given_up() {
     });
     let report = desk.hands.run(&letters("abc"), None).await;
     assert_eq!(failure(&report), Some((0, "paused")));
-    desk.hands.release_all().await;
+    assert!(desk.hands.release_all().await.is_err());
     assert_eq!(
         desk.control.may_act(desk.control.turn()),
         Err(Error::Stopped)
@@ -574,7 +595,7 @@ async fn a_series_does_not_survive_a_short_pause() {
     });
     let report = desk.hands.run(&letters("abcdef"), None).await;
     assert_eq!(failure(&report), Some((1, "paused")));
-    desk.hands.release_all().await;
+    let _ = desk.hands.release_all().await;
     let report = desk.hands.run(&[typed("a")], None).await;
     assert_eq!(failure(&report), None);
 }

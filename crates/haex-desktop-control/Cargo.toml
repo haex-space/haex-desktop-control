@@ -45,6 +45,25 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "SCScreenshotManager",
+    "SCShareableContent",
+    "SCStream",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-core-media",
+] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen"] }
 winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }
@@ -54,14 +73,11 @@ softbuffer = { version = "0.4", default-features = false }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-block2 = "0.6"
-objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-application-services = "0.3"
-objc2-core-foundation = "0.3"
-objc2-core-graphics = "0.3"
-objc2-foundation = "0.3"
 objc2-screen-capture-kit = "0.3"
+softbuffer = { version = "0.4", default-features = false }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [dev-dependencies]
 haex-desktop-control = { path = ".", features = ["stand-in"] }

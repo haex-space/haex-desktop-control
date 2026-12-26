@@ -6,13 +6,13 @@
 //! With `--stress-in-a-virtual-machine` it also types much and stops often. `vm/cosmic.nix` and
 //! `vm/windows/machine.sh` make such machines.
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 #[path = "device_check/check.rs"]
 mod check;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     return check::main();
-    #[cfg(not(any(target_os = "linux", windows)))]
-    Err("only on Linux and Windows yet".into())
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    Err("only on Linux, Windows and macOS".into())
 }

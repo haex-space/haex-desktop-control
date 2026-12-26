@@ -233,6 +233,14 @@ impl Stopper {
     }
 }
 
+/// Without a word of the system that everything got through, the last step is not known to be done.
+fn confirmed(report: Report, released: Result<(), Error>) -> Report {
+    match released {
+        Err(error) if report.failed.is_none() => ended_early(report.done.saturating_sub(1), error),
+        _ => report,
+    }
+}
+
 fn ended_early(step: usize, error: Error) -> Report {
     Report {
         done: step,
@@ -290,7 +298,8 @@ fn work(
     }
     let mut hands = Hands::new(screen, control.clone(), hold);
     runtime.block_on(serve(&mut hands, commands, &control, options.patience));
-    runtime.block_on(hands.release_all());
+    // What went wrong is with the control already.
+    let _ = runtime.block_on(hands.release_all());
     // The next session types into the same desktop.
     runtime.block_on(hands.text_settled());
     let screen = control.has_screen().then(|| hands.into_screen());
@@ -356,10 +365,10 @@ async fn serve(
                     report = hands.run(&steps, picture) => Ok(report),
                 };
                 // Before the answer: whoever reads it may rely on nothing being held.
-                hands.release_all().await;
+                let released = hands.release_all().await;
                 control.settled();
                 match result {
-                    Ok(report) => caller.answer(report),
+                    Ok(report) => caller.answer(confirmed(report, released)),
                     Err(Gone::Dropped) => {}
                     Err(Gone::Silent) => {
                         tracing::warn!("the caller gave no sign of life, the session ends");
