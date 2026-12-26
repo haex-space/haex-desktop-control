@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, BSTR, Interface};
 
 use super::{RealPixels, reaches};
+use crate::elements::{self, Desk, Go};
 use crate::error::Error;
 
 /// How long a program may take to answer one question, in milliseconds. One that hangs would hold up the thread for longer.
@@ -30,7 +31,6 @@ const LONGEST: usize = 4000;
 
 /// A window of the desktop. Windows gives its number to another one some time after it is gone, hence the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(test, derive(Default))]
 pub(in crate::windows) struct Window {
     number: isize,
     process: u32,
@@ -58,20 +58,11 @@ impl Window {
         }
     }
 
-    pub(in crate::windows) fn is_there(self) -> bool {
-        self.exists().is_ok()
-    }
-
-    pub(in crate::windows) fn title(self) -> String {
+    fn title(self) -> String {
         let mut title = [0; 512];
         // SAFETY: Windows writes at most as much as there is room.
         let length = unsafe { GetWindowTextW(self.handle(), &mut title) };
         String::from_utf16_lossy(&title[..usize::try_from(length).unwrap_or(0)])
-    }
-
-    /// Refused for windows with higher rights than this program.
-    pub(in crate::windows) fn reaches(self) -> Result<(), Error> {
-        reaches(self.exists()?)
     }
 
     fn is_front(self) -> bool {
@@ -88,7 +79,7 @@ fn process(window: HWND) -> u32 {
 }
 
 /// The window the user works in.
-pub(in crate::windows) fn front() -> Option<Window> {
+fn front() -> Option<Window> {
     // SAFETY: only asks.
     let window = unsafe { GetForegroundWindow() };
     (!window.is_invalid()).then(|| Window::of(window))
@@ -162,7 +153,7 @@ fn hangs_on(mut window: HWND, main: HWND) -> bool {
 }
 
 /// The windows a user would name, the front one first.
-pub(in crate::windows) fn windows() -> Result<Vec<Window>, Error> {
+fn windows() -> Result<Vec<Window>, Error> {
     let named = |window: &HWND| {
         // SAFETY: only asks.
         let style = unsafe { GetWindowLongPtrW(*window, GWL_EXSTYLE) } as u32;
@@ -174,24 +165,8 @@ pub(in crate::windows) fn windows() -> Result<Vec<Window>, Error> {
     Ok(all.map(Window::of).collect())
 }
 
-/// What a program tells of one element.
-pub(in crate::windows) struct Found {
-    pub(in crate::windows) element: Reach,
-    /// Should differ from that of every other element on the desktop, but not every program keeps to that, and some give none.
-    pub(in crate::windows) number: Vec<i32>,
-    /// One of the control types of the system.
-    pub(in crate::windows) kind: i32,
-    pub(in crate::windows) name: String,
-    pub(in crate::windows) secret: bool,
-    pub(in crate::windows) value: Option<String>,
-    pub(in crate::windows) press: bool,
-    pub(in crate::windows) set_text: bool,
-    /// Its middle, in pixels of the whole desktop.
-    pub(in crate::windows) middle: Option<(i32, i32)>,
-}
-
-/// Asked right before something is done: getting there may take long.
-type Go<'a> = &'a dyn Fn() -> Result<(), Error>;
+/// The number of an element is empty if the program gives none.
+type Found = elements::Found<Automation>;
 
 /// The way to one element.
 pub(in crate::windows) struct Reach {
@@ -243,8 +218,12 @@ const WANTED: [UIA_PROPERTY_ID; 19] = [
     UIA_LegacyIAccessibleDefaultActionPropertyId,
 ];
 
-impl Automation {
-    pub(in crate::windows) fn new() -> Result<Self, Error> {
+impl Desk for Automation {
+    type Window = Window;
+    type Number = Vec<i32>;
+    type Reach = Reach;
+
+    fn new() -> Result<Self, Error> {
         // SAFETY: the success is undone once, by `Com`. The objects are used on this thread only.
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED)
@@ -278,16 +257,33 @@ impl Automation {
         }
     }
 
-    /// What is in a window, and in the menus and lists that hang on it.
-    pub(in crate::windows) fn list(&self, window: Window) -> Result<Vec<Found>, Error> {
+    fn front(&self) -> Option<Window> {
+        front()
+    }
+
+    fn windows(&self) -> Result<Vec<Window>, Error> {
+        windows()
+    }
+
+    fn title(&self, window: &Window) -> String {
+        window.title()
+    }
+
+    fn is_there(&self, window: &Window) -> bool {
+        window.exists().is_ok()
+    }
+
+    /// Refused for windows with higher rights than this program.
+    fn reaches(&self, window: &Window) -> Result<(), Error> {
+        reaches(window.exists()?)
+    }
+
+    fn list(&self, window: &Window) -> Result<Vec<Found>, Error> {
         let main = window.exists()?;
         let end = Instant::now() + LONGEST_LIST;
         let mut all = self.within(main, end, MOST)?;
         // Chromium, also inside of other programs, lists its page only after somebody asked for the first time.
-        let page = |all: &[Found]| {
-            all.iter()
-                .any(|one| one.kind == UIA_DocumentControlTypeId.0)
-        };
+        let page = |all: &[Found]| all.iter().any(|one| one.role == "document");
         if shows_page(main) {
             let asked = Instant::now();
             while !page(&all) && asked.elapsed() < PAGE && Instant::now() + PAGE / 10 < end {
@@ -309,6 +305,40 @@ impl Automation {
         Ok(all)
     }
 
+    fn raise(&self, window: &Window, go: Go) -> Result<(), Error> {
+        let handle = window.exists()?;
+        go()?;
+        // SAFETY: the objects live on this thread.
+        unsafe {
+            if IsIconic(handle).as_bool() {
+                // Without waiting for a program that hangs.
+                let _ = ShowWindowAsync(handle, SW_RESTORE);
+            }
+            if !SetForegroundWindow(handle).as_bool() {
+                let element = self.system.ElementFromHandle(handle).map_err(failed)?;
+                go()?;
+                element.SetFocus().map_err(failed)?;
+            }
+        }
+        if soon(|| window.is_front()) {
+            Ok(())
+        } else {
+            Err(Error::system(
+                "Windows did not let the window come to the front",
+            ))
+        }
+    }
+
+    fn press(&self, element: &Reach, go: Go) -> Result<(), Error> {
+        element.press(go)
+    }
+
+    fn set_text(&self, element: &Reach, text: &str, go: Go) -> Result<(), Error> {
+        element.set_text(text, go)
+    }
+}
+
+impl Automation {
     /// Goes through the elements itself: the system's own search takes no end, and on a large page in Chromium it finds every
     /// element many times.
     fn within(&self, window: HWND, end: Instant, most: usize) -> Result<Vec<Found>, Error> {
@@ -329,7 +359,7 @@ impl Automation {
                     continue;
                 };
                 if !one.number.is_empty()
-                    && !seen.insert((one.number.clone(), one.kind, one.name.clone(), one.middle))
+                    && !seen.insert((one.number.clone(), one.role, one.name.clone(), one.middle))
                 {
                     continue;
                 }
@@ -357,31 +387,6 @@ impl Automation {
                 .rev()
                 .map(|index| all.GetElement(index))
                 .collect()
-        }
-    }
-
-    /// Brings a window to the front.
-    pub(in crate::windows) fn raise(&self, window: Window, go: Go) -> Result<(), Error> {
-        let handle = window.exists()?;
-        go()?;
-        // SAFETY: the objects live on this thread.
-        unsafe {
-            if IsIconic(handle).as_bool() {
-                // Without waiting for a program that hangs.
-                let _ = ShowWindowAsync(handle, SW_RESTORE);
-            }
-            if !SetForegroundWindow(handle).as_bool() {
-                let element = self.system.ElementFromHandle(handle).map_err(failed)?;
-                go()?;
-                element.SetFocus().map_err(failed)?;
-            }
-        }
-        if soon(|| window.is_front()) {
-            Ok(())
-        } else {
-            Err(Error::system(
-                "Windows did not let the window come to the front",
-            ))
         }
     }
 }
@@ -459,14 +464,14 @@ unsafe fn found(element: IUIAutomationElement, end: Instant) -> windows::core::R
         let name = element.CachedName().unwrap_or_default();
         Ok(Found {
             number: number_of(&element)?,
-            kind: kind.0,
+            role: role(kind.0, secret),
             name: text(&name),
             secret,
             value,
             press: enabled && press && !by_mouse,
             set_text: enabled && has_value && !is(UIA_ValueIsReadOnlyPropertyId),
             middle,
-            element: Reach { element, name },
+            reach: Reach { element, name },
         })
     }
 }
@@ -574,7 +579,7 @@ impl Reach {
     }
 
     /// By the first of the ways the element offers.
-    pub(in crate::windows) fn press(&self, go: Go) -> Result<(), Error> {
+    fn press(&self, go: Go) -> Result<(), Error> {
         let element = &self.element;
         let go = || self.is_same().and_then(|()| go());
         // SAFETY: the element is from this thread, as `Automation` is.
@@ -637,7 +642,7 @@ impl Reach {
         Err(invalid("the element cannot be pressed"))
     }
 
-    pub(in crate::windows) fn set_text(&self, text: &str, go: Go) -> Result<(), Error> {
+    fn set_text(&self, text: &str, go: Go) -> Result<(), Error> {
         self.is_enabled()?;
         // SAFETY: the element is from this thread, as `Automation` is.
         unsafe {
@@ -714,5 +719,83 @@ fn failed(error: windows::core::Error) -> Error {
             "the program did not answer in time. What was asked of it may still happen: look before doing it again",
         ),
         _ => Error::system(error),
+    }
+}
+
+/// By the numbers of the control types, which Windows never changes: its own words are in the language of the user.
+fn role(kind: i32, secret: bool) -> &'static str {
+    const ROLES: [&str; 41] = [
+        "button",
+        "calendar",
+        "check box",
+        "combo box",
+        "text field",
+        "link",
+        "image",
+        "list item",
+        "list",
+        "menu",
+        "menu bar",
+        "menu item",
+        "progress bar",
+        "radio button",
+        "scroll bar",
+        "slider",
+        "spinner",
+        "status bar",
+        "tab list",
+        "tab",
+        "text",
+        "toolbar",
+        "tooltip",
+        "tree",
+        "tree item",
+        "custom",
+        "group",
+        "thumb",
+        "grid",
+        "row",
+        "document",
+        "split button",
+        "window",
+        "pane",
+        "header",
+        "header item",
+        "table",
+        "title bar",
+        "separator",
+        "zoom",
+        "app bar",
+    ];
+    if secret {
+        return "password field";
+    }
+    let index = usize::try_from(kind - 50000).ok();
+    index
+        .and_then(|index| ROLES.get(index))
+        .unwrap_or(&"custom")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_follow_the_numbers_of_the_system() {
+        let known = [
+            (50000, "button"),
+            (50004, "text field"),
+            (50011, "menu item"),
+            (50020, "text"),
+            (50030, "document"),
+            (50032, "window"),
+            (50040, "app bar"),
+            (50041, "custom"),
+            (0, "custom"),
+        ];
+        for (kind, name) in known {
+            assert_eq!(role(kind, false), name);
+        }
+        assert_eq!(role(50004, true), "password field");
     }
 }
