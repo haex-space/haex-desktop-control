@@ -143,6 +143,24 @@ fn shows_page(window: HWND) -> bool {
     found
 }
 
+/// Whether it is a menu or a list of this window, or of one of its menus. One with a title is a window of its own in the list
+/// of windows, and has its own.
+fn hangs_on(mut window: HWND, main: HWND) -> bool {
+    // No menu is that deep. The windows may change meanwhile, so nothing else says that this ends.
+    for _ in 0..32 {
+        if !Window::of(window).title().is_empty() {
+            return false;
+        }
+        // SAFETY: only asks.
+        match unsafe { GetWindow(window, GW_OWNER) } {
+            Ok(owner) if owner == main => return true,
+            Ok(owner) => window = owner,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// The windows a user would name, the front one first.
 pub(in crate::windows) fn windows() -> Result<Vec<Window>, Error> {
     let named = |window: &HWND| {
@@ -282,11 +300,7 @@ impl Automation {
             }
         }
         for other in visible()? {
-            // SAFETY: only asks.
-            let owner = unsafe { GetAncestor(other, GA_ROOTOWNER) };
-            // One with a title is a window of its own in the list of windows.
-            let time = Instant::now() < end;
-            if time && other != main && owner == main && Window::of(other).title().is_empty() {
+            if Instant::now() < end && hangs_on(other, main) {
                 // It may close at any moment.
                 let more = self.within(other, end, MOST - all.len());
                 all.extend(more.unwrap_or_default());
@@ -358,6 +372,7 @@ impl Automation {
             }
             if !SetForegroundWindow(handle).as_bool() {
                 let element = self.system.ElementFromHandle(handle).map_err(failed)?;
+                go()?;
                 element.SetFocus().map_err(failed)?;
             }
         }
@@ -509,21 +524,23 @@ unsafe fn number_of(element: &IUIAutomationElement) -> windows::core::Result<Vec
 }
 
 /// Some programs open a question within the call that presses a button, and answer nothing until it is closed. A button that
-/// is a window can be told without waiting. True if it was.
+/// is a window can be told without waiting.
 ///
 /// SAFETY: only on the thread the element is from.
-unsafe fn click(element: &IUIAutomationElement) -> bool {
-    // SAFETY: as above. The message holds nothing that could go away.
+unsafe fn button(element: &IUIAutomationElement) -> Option<HWND> {
+    // SAFETY: as above.
+    let button = unsafe { element.CurrentNativeWindowHandle() }.ok()?;
+    let class = class(button);
+    // The system's own, and the one Windows Forms makes of it.
+    (class == "Button" || class.starts_with("WindowsForms10.BUTTON.")).then_some(button)
+}
+
+/// Asks the program nothing, so that no time passes. True if the button was told.
+fn click(button: HWND) -> bool {
+    // SAFETY: the message holds nothing that could go away.
     unsafe {
-        let Ok(button) = element.CurrentNativeWindowHandle() else {
-            return false;
-        };
-        let class = class(button);
-        // The system's own, and the one Windows Forms makes of it.
-        let is_button = class == "Button" || class.starts_with("WindowsForms10.BUTTON.");
         // Elsewhere than in front, a button may ignore it.
-        is_button
-            && GetAncestor(button, GA_ROOT) == GetForegroundWindow()
+        GetAncestor(button, GA_ROOT) == GetForegroundWindow()
             && PostMessageW(Some(button), BM_CLICK, WPARAM(0), LPARAM(0)).is_ok()
     }
 }
@@ -562,8 +579,9 @@ impl Reach {
             let invoke =
                 element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId);
             if let Ok(way) = invoke {
+                let button = button(element);
                 go()?;
-                return if click(element) {
+                return if button.is_some_and(click) {
                     Ok(())
                 } else {
                     way.Invoke().map_err(failed)

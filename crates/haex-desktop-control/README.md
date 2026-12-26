@@ -59,15 +59,17 @@ What it does not guarantee:
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
 - Windows lets nobody operate a program with higher rights, for example one started as administrator. Such a step fails and says
   so, and while such a window is in front, so does every other one.
-- What a program tells of its elements is its own word. A program may list none, take a press and do nothing or do it only later, also after
-  a stop, or give a password field that it does not mark as one.
+- What a program tells of its elements is its own word. A program may list none, take a press and do nothing or do it only
+  later, also after a stop, or give a password field that it does not mark as one.
 - An element is operated only while it still has the name it was listed with. Unlike a click, this does not look at the place on
-  the screen.
+  the screen. A program that uses an element again for another thing with the same name, such as the button of another row,
+  is not noticed: list again after scrolling.
 - A list leaves out what is scrolled away and ends after 3000 elements or 5 seconds. A program that does not answer holds a call
   up for 10 seconds at most, and a stop ends the wait at once.
 - Windows presses a few elements, above all entries of older lists, by clicking with the mouse. That is held back, because it
   would skip the checks of a click, and the step fails and says so. For this, clicks and movements that other programs make are
-  held back while an element is pressed, for up to four seconds, also those of a program for remote control.
+  held back from the search for an element until 0.1 seconds after it was pressed, also those of a program for remote control.
+  This ends four seconds after the press at the latest.
 - On Windows a program may open behind the others when the system does not let it come to the front. Look before you go on.
 
 ## License

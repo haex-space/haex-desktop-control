@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
+use super::sys;
 use super::sys::elements::{Automation, Found, Reach, Window, front, windows};
 use super::watch::Watcher;
 use crate::backend::MayAct;
@@ -87,6 +88,8 @@ impl Elements {
                 if !waited_for() {
                     return Err(Error::Stopped);
                 }
+                // Windows would let this through. But as with input, nothing goes on behind a window with higher rights.
+                sys::reaches_front()?;
                 may_act()?;
                 mouse.go();
                 Ok(())
@@ -111,9 +114,16 @@ impl Elements {
     pub(super) async fn press(&self, element: ElementId, may_act: MayAct) -> Result<(), Error> {
         self.operate(may_act, move |known, go| {
             match known.items.get(&element.0) {
-                Some(Item::Window(window)) => {
+                Some(Item::Window { window, title, .. }) => {
                     window.reaches()?;
-                    known.automation.raise(*window, go)
+                    // Another document may be in it by now.
+                    let go = || {
+                        if window.title() != *title {
+                            return Err(Error::ElementGone);
+                        }
+                        go()
+                    };
+                    known.automation.raise(*window, &go)
                 }
                 Some(Item::Element { window, reach, .. }) => {
                     window.reaches()?;
@@ -138,7 +148,7 @@ impl Elements {
                     window.reaches()?;
                     reach.set_text(&text, go)
                 }
-                Some(Item::Window(_)) => Err(Error::InvalidStep {
+                Some(Item::Window { .. }) => Err(Error::InvalidStep {
                     what: "a window takes no text".into(),
                 }),
                 None => Err(Error::ElementGone),
@@ -153,7 +163,12 @@ fn ended() -> Error {
 }
 
 enum Item {
-    Window(Window),
+    Window {
+        window: Window,
+        title: String,
+        /// The last list it was in.
+        list: u64,
+    },
     Element {
         window: Window,
         reach: Reach,
@@ -165,7 +180,8 @@ enum Item {
 /// What names a thing for the system.
 #[derive(PartialEq, Eq, Hash)]
 enum Number {
-    Window(Window),
+    /// With its title.
+    Window(Window, String),
     Element(Mark),
 }
 
@@ -174,7 +190,6 @@ struct Known {
     /// Goes before the system's interface does.
     items: HashMap<u64, Item>,
     ids: HashMap<Number, u64>,
-    marks: Marks,
     last: u64,
     lists: u64,
     automation: Automation,
@@ -185,14 +200,12 @@ impl Known {
         Self {
             items: HashMap::new(),
             ids: HashMap::new(),
-            marks: Marks::default(),
             last: 0,
             lists: 0,
             automation,
         }
     }
 
-    /// The same thing always has the same name.
     fn name(&mut self, number: Number, item: Item) -> u64 {
         let last = &mut self.last;
         let id = *self.ids.entry(number).or_insert_with(|| {
@@ -203,36 +216,52 @@ impl Known {
         id
     }
 
+    fn window(&mut self, window: Window) -> Element {
+        let title = window.title();
+        let item = Item::Window {
+            window,
+            title: title.clone(),
+            list: self.lists,
+        };
+        let id = self.name(Number::Window(window, title.clone()), item);
+        shown(id, title)
+    }
+
     fn list(&mut self, window: Option<WindowId>) -> Result<Vec<Placed>, Error> {
         self.lists += 1;
         let mut all = Vec::new();
         let inside = match window {
             Some(id) => {
-                let Some(Item::Window(window)) = self.items.get(&id.0) else {
+                // A new title makes no other window of it here.
+                let Some(Item::Window { window, list, .. }) = self.items.get_mut(&id.0) else {
                     return Err(Error::ElementGone);
                 };
+                *list = self.lists;
                 let window = *window;
                 window.reaches()?;
-                Some((window, self.automation.list(window)?))
+                Some((window, id, self.automation.list(window)?))
             }
             None => {
                 let front = front();
                 let mut windows = windows()?;
                 // The desktop itself, for example, is none a user would name.
                 windows.extend(front.filter(|front| !windows.contains(front)));
+                let mut of = None;
                 for window in windows {
-                    let id = self.name(Number::Window(window), Item::Window(window));
-                    all.push((shown(id, window), None));
+                    let shown = self.window(window);
+                    if Some(window) == front {
+                        of = Some(shown.window);
+                    }
+                    all.push((shown, None));
                 }
                 // The names of the windows are worth something without it too.
-                front.and_then(|front| {
+                front.zip(of).and_then(|(front, of)| {
                     front.reaches().ok()?;
-                    Some((front, self.automation.list(front).ok()?))
+                    Some((front, of, self.automation.list(front).ok()?))
                 })
             }
         };
-        if let Some((window, found)) = inside {
-            let of = WindowId(self.name(Number::Window(window), Item::Window(window)));
+        if let Some((window, of, found)) = inside {
             let mark = |one: &Found| Mark {
                 window,
                 number: one.number.clone(),
@@ -240,7 +269,7 @@ impl Known {
                 name: one.name.clone(),
                 middle: one.middle,
             };
-            for (mark, one) in self.marks.tell_apart(found, mark) {
+            for (mark, one) in once(found, mark) {
                 all.extend(self.take(mark, of, one));
             }
         }
@@ -280,16 +309,21 @@ impl Known {
     fn forget(&mut self) {
         let lists = self.lists;
         self.items.retain(|_, item| match item {
-            Item::Window(window) => window.is_there(),
+            Item::Window {
+                window,
+                title,
+                list,
+            } => window.is_there() && (*list + LISTS > lists || window.title() == *title),
             Item::Element { list, .. } => *list + LISTS > lists,
         });
         let items = &self.items;
         self.ids.retain(|_, id| items.contains_key(id));
-        self.marks.shared.retain(|(window, ..)| window.is_there());
     }
 }
 
-/// What the system says an element is.
+/// What an element is known by: everything that is told of it. A name that was given once must never lead to another element,
+/// because the wrong one would be pressed, and some programs give several things the same number. So an element that moved or is
+/// called something else gets a new name, and the old one still leads to it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Mark {
     window: Window,
@@ -299,50 +333,21 @@ struct Mark {
     middle: Option<(i32, i32)>,
 }
 
-/// What an element is known by. A name that was given once must never lead to another element, because the wrong one would be
-/// pressed. So an element that is called something else is another one, and where several things have the same number, which
-/// some programs do, or none, the place counts too.
-#[derive(Default)]
-struct Marks {
-    /// Several things had this number at some time. It stays so when only one of them is left.
-    shared: HashSet<(Window, Vec<i32>, i32)>,
+/// Leaves out what is there twice, as a menu that is found with its window and by itself.
+fn once<T>(found: Vec<T>, mark: impl Fn(&T) -> Mark) -> Vec<(Mark, T)> {
+    let mut seen = HashSet::new();
+    let marked = found.into_iter().map(|one| (mark(&one), one));
+    marked
+        .filter(|(mark, _)| seen.insert(mark.clone()))
+        .collect()
 }
 
-impl Marks {
-    /// Leaves out what is there twice, as a menu that is found with its window and by itself.
-    fn tell_apart<T>(&mut self, found: Vec<T>, mark: impl Fn(&T) -> Mark) -> Vec<(Mark, T)> {
-        let mut seen: HashMap<_, HashSet<_>> = HashMap::new();
-        let mut once = Vec::new();
-        for one in found {
-            let mark = mark(&one);
-            let number = (mark.window, mark.number.clone(), mark.kind);
-            let same = seen.entry(number.clone()).or_default();
-            if !same.insert((mark.name.clone(), mark.middle)) {
-                continue;
-            }
-            if same.len() > 1 || mark.number.is_empty() {
-                self.shared.insert(number);
-            }
-            once.push((mark, one));
-        }
-        for (mark, _) in &mut once {
-            if !self
-                .shared
-                .contains(&(mark.window, mark.number.clone(), mark.kind))
-            {
-                mark.middle = None;
-            }
-        }
-        once
-    }
-}
-
-fn shown(id: u64, window: Window) -> Element {
+fn shown(id: u64, name: String) -> Element {
     Element {
         id: ElementId(id),
         window: WindowId(id),
         role: "window".into(),
-        name: window.title(),
+        name,
         value: None,
         secret: false,
         actions: vec!["press".into()],
@@ -418,43 +423,18 @@ mod tests {
         }
     }
 
-    /// Each with whether its place counts.
-    fn told(marks: &mut Marks, found: &[Mark]) -> Vec<(String, bool)> {
-        let told = marks.tell_apart(found.to_vec(), Clone::clone);
-        told.into_iter()
-            .map(|(mark, _)| (mark.name, mark.middle.is_some()))
-            .collect()
-    }
-
     #[test]
-    fn things_with_the_same_number_are_told_apart() {
+    fn only_what_is_the_same_in_everything_is_left_out() {
         let found = [
             mark(&[1], 0, "Save", 0),
-            mark(&[2], 0, "Delete", 0),
-            mark(&[2], 0, "Delete", 9),
-            mark(&[2], 1, "another kind", 0),
-            mark(&[1], 0, "Save", 0),
-            mark(&[], 0, "without a number", 0),
+            mark(&[1], 0, "Delete", 0),
+            mark(&[1], 0, "Delete", 9),
+            mark(&[1], 1, "Delete", 9),
+            mark(&[], 0, "Delete", 9),
         ];
-        let expected = [
-            ("Save", false),
-            ("Delete", true),
-            ("Delete", true),
-            ("another kind", false),
-            ("without a number", true),
-        ];
-        let expected = expected.map(|(name, place)| (name.to_owned(), place));
-        assert_eq!(told(&mut Marks::default(), &found), expected);
-    }
-
-    /// Otherwise the one that is left would take over the name of the first.
-    #[test]
-    fn a_number_that_was_shared_once_stays_so() {
-        let mut marks = Marks::default();
-        let (first, second) = (mark(&[7], 0, "Delete", 0), mark(&[7], 0, "Delete", 9));
-        assert!(!told(&mut marks, std::slice::from_ref(&first))[0].1);
-        told(&mut marks, &[first, second.clone()]);
-        assert!(told(&mut marks, &[second])[0].1);
+        let twice = [&found[..], &found[..]].concat();
+        let left = once(twice, Clone::clone);
+        assert!(left.into_iter().map(|(mark, _)| mark).eq(found));
     }
 
     #[test]
