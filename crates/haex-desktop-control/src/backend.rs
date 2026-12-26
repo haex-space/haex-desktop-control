@@ -49,8 +49,13 @@ pub trait Screen: Send {
     async fn frame(&mut self, screen: ScreenId) -> Result<Frame, Error>;
 
     /// The elements of a window, or all windows, each as an element with the role `window`, and what is in the front one.
-    /// Pressing a window brings it to the front.
-    async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error>;
+    /// Pressing a window brings it to the front. Some programs tell of their elements only after they were told to, so `may_act`
+    /// is asked right before that.
+    async fn elements(
+        &mut self,
+        window: Option<WindowId>,
+        may_act: MayAct,
+    ) -> Result<Vec<Element>, Error>;
 
     /// Sends a movement. It need not have arrived when this returns.
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error>;

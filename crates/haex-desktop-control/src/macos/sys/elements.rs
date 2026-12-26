@@ -148,20 +148,18 @@ impl Node {
         done(answer)
     }
 
-    fn actions(&self) -> Vec<String> {
+    fn actions(&self) -> Result<Vec<String>, Error> {
         let mut names: *const CFArray = std::ptr::null();
         // SAFETY: the pointer is valid for the call, and what comes back is an array of texts that belongs to the caller.
         unsafe {
             let answer = self.0.copy_action_names(NonNull::from(&mut names));
-            let Some(names) = NonNull::new(names.cast_mut()) else {
-                return Vec::new();
+            let names = NonNull::new(names.cast_mut()).map(|names| CFRetained::from_raw(names));
+            self.done(answer)?;
+            let Some(names) = names else {
+                return Ok(Vec::new());
             };
-            let names = CFRetained::from_raw(names);
-            if answer != AXError::Success {
-                return Vec::new();
-            }
             let names = CFRetained::cast_unchecked::<CFArray<CFString>>(names);
-            names.iter().map(|name| name.to_string()).collect()
+            Ok(names.iter().map(|name| name.to_string()).collect())
         }
     }
 
@@ -439,7 +437,7 @@ impl Desk for Automation {
             .or_else(|error| window.node.done(error))
     }
 
-    fn list(&self, window: &Window) -> Result<Vec<Found>, Error> {
+    fn list(&self, window: &Window, go: Go) -> Result<Vec<Found>, Error> {
         let program = Node::program(window.process);
         let end = Instant::now() + LONGEST_LIST;
         if !is_chromium(window.process) {
@@ -448,7 +446,9 @@ impl Desk for Automation {
         // Chromium, also inside of other programs, lists its page only for who says that it is such a tool. The first name is that
         // of Electron, and Chrome knows only the second.
         let yes = CFBoolean::new(true);
+        go()?;
         if program.set("AXManualAccessibility", yes).is_err() {
+            go()?;
             let _ = program.set("AXEnhancedUserInterface", yes);
         }
         let asked = Instant::now();
@@ -494,7 +494,7 @@ impl Desk for Automation {
         let node = &element.node;
         let told = self.same(element)?;
         let way = way(node, &told).ok_or_else(|| invalid("the element cannot be pressed"))?;
-        let menu = menu_of(node, &told);
+        let menu = menu_of(node, &told)?;
         // An entry of a closed menu would work on whatever window is in front by now.
         if menu.as_ref().is_some_and(|menu| !menu.is_open()) {
             return Err(Error::ElementGone);
@@ -523,15 +523,17 @@ impl Desk for Automation {
         let value = || node.text("AXValue");
         let before = if told.secret { None } else { value() };
         let known = before.is_some() || told.secret;
-        self.same(element)?;
-        go()?;
         // A page drops a text for a field that nobody is in.
-        if node.can_set("AXFocused") && node.set("AXFocused", CFBoolean::new(true)).is_ok() {
-            soon(|| node.is("AXFocused") == Some(true));
-            // Something may have happened meanwhile.
+        if node.can_set("AXFocused") {
             self.same(element)?;
             go()?;
+            if node.set("AXFocused", CFBoolean::new(true)).is_ok() {
+                soon(|| node.is("AXFocused") == Some(true));
+            }
         }
+        // Something may have happened meanwhile.
+        self.same(element)?;
+        go()?;
         node.set("AXValue", &CFString::from_str(text))?;
         if known {
             took(before, text, value)
@@ -602,29 +604,46 @@ impl Menu {
     }
 }
 
-/// The menu of the system that closes when this entry is pressed. An entry with a menu of its own only opens that.
-fn menu_of(node: &Node, told: &Told) -> Option<Menu> {
+/// The menu of the system that closes when this entry is pressed. An entry with a menu of its own only opens that. If the program
+/// does not tell, nothing may be pressed: a key could go into a menu that nobody waited for.
+fn menu_of(node: &Node, told: &Told) -> Result<Option<Menu>, Error> {
     if told.role != "AXMenuItem" || !told.children.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let mut menu = node.node("AXParent")?;
+    let above = |node: &Node| match node.get("AXParent") {
+        Ok(parent) => Ok(parent
+            .and_then(|parent| parent.downcast::<AXUIElement>().ok())
+            .map(Node)),
+        Err(error) => node.done(error).map(|()| None),
+    };
+    let Some(mut menu) = above(node)? else {
+        return Ok(None);
+    };
     // One of a page may stay for good. Only those of the system can be cancelled.
-    if !menu.actions().iter().any(|action| action == "AXCancel") {
-        return None;
+    if !menu.actions()?.iter().any(|action| action == "AXCancel") {
+        return Ok(None);
     }
     // Menus and entries take turns up to the first menu.
     for _ in 0..MENUS {
-        let above = menu.node("AXParent");
-        let role = above.as_ref().and_then(|above| above.text("AXRole"));
-        match (above, role.as_deref()) {
-            (Some(entry), Some("AXMenuItem")) => menu = entry.node("AXParent")?,
+        let from = above(&menu)?;
+        let role = match &from {
+            Some(from) => from
+                .get("AXRole")
+                .or_else(|error| from.done(error).map(|()| None))?,
+            None => None,
+        };
+        match (from, role.and_then(|role| text(&role)).as_deref()) {
+            (Some(entry), Some("AXMenuItem")) => match above(&entry)? {
+                Some(next) => menu = next,
+                None => return Ok(None),
+            },
             (bar, role) => {
                 let bar = bar.filter(|_| role == Some("AXMenuBarItem"));
-                return Some(Menu { menu, bar });
+                return Ok(Some(Menu { menu, bar }));
             }
         }
     }
-    None
+    Err(invalid("the entry lies too deep in its menus"))
 }
 
 fn way(node: &Node, told: &Told) -> Option<Way> {
@@ -637,7 +656,7 @@ fn way(node: &Node, told: &Told) -> Option<Way> {
     if only_shows(&told.role) {
         return None;
     }
-    let mut actions = node.actions();
+    let mut actions = node.actions().unwrap_or_default();
     ["AXPress", "AXPick", "AXOpen"].into_iter().find_map(|way| {
         let at = actions.iter().position(|one| one == way)?;
         Some(Way::Act(actions.swap_remove(at)))

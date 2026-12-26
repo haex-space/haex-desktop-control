@@ -213,7 +213,8 @@ const WANTED: [UIA_PROPERTY_ID; 19] = [
 
 impl Desk for Automation {
     type Window = Window;
-    type Number = Vec<i32>;
+    /// Its own number and that of its kind: several kinds have one role.
+    type Number = (Vec<i32>, i32);
     type Reach = Reach;
 
     fn new() -> Result<Self, Error> {
@@ -271,7 +272,7 @@ impl Desk for Automation {
         reaches(window.exists()?)
     }
 
-    fn list(&self, window: &Window) -> Result<Vec<Found>, Error> {
+    fn list(&self, window: &Window, _: Go) -> Result<Vec<Found>, Error> {
         let main = window.exists()?;
         let end = Instant::now() + LONGEST_LIST;
         let mut all = self.within(main, end, MOST)?;
@@ -351,7 +352,7 @@ impl Automation {
                 let Ok(one) = found(element.clone(), end) else {
                     continue;
                 };
-                if !one.number.is_empty()
+                if !one.number.0.is_empty()
                     && !seen.insert((one.number.clone(), one.role, one.name.clone(), one.middle))
                 {
                     continue;
@@ -456,7 +457,7 @@ unsafe fn found(element: IUIAutomationElement, end: Instant) -> windows::core::R
         });
         let name = element.CachedName().unwrap_or_default();
         Ok(Found {
-            number: number_of(&element)?,
+            number: (number_of(&element)?, kind.0),
             role: role(kind.0, secret),
             name: text(&name),
             secret,

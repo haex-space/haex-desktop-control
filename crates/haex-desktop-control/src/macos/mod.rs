@@ -173,8 +173,12 @@ impl Screen for Access {
         Frame::new(monitor.width, monitor.height, pixels)
     }
 
-    async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error> {
-        let listed = self.elements.list(window).await?;
+    async fn elements(
+        &mut self,
+        window: Option<WindowId>,
+        may_act: MayAct,
+    ) -> Result<Vec<Element>, Error> {
+        let listed = self.elements.list(window, may_act).await?;
         let now = sys::monitors()?;
         let placed = listed.into_iter().map(|(element, middle)| Element {
             position: middle.and_then(|at| self.position(&now, Place::from_units(at))),

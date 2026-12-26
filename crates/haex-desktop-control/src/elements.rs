@@ -60,8 +60,8 @@ pub(crate) trait Desk: Sized + 'static {
     /// Refused for a window that this program may not operate.
     fn reaches(&self, window: &Self::Window) -> Result<(), Error>;
 
-    /// What is in a window, and in the menus and lists that hang on it.
-    fn list(&self, window: &Self::Window) -> Result<Vec<Found<Self>>, Error>;
+    /// What is in a window, and in the menus and lists that hang on it. `go` is asked before a program is told to show them.
+    fn list(&self, window: &Self::Window, go: Go) -> Result<Vec<Found<Self>>, Error>;
 
     /// Brings a window to the front.
     fn raise(&self, window: &Self::Window, go: Go) -> Result<(), Error>;
@@ -184,10 +184,6 @@ impl<D: Desk> Elements<D> {
             })?
             .map_err(|_| ended())?
     }
-
-    pub(crate) async fn list(&self, window: Option<WindowId>) -> Result<Vec<Placed>, Error> {
-        self.ask(move |known, _| known.list(window)).await
-    }
 }
 
 fn ended() -> Error {
@@ -297,7 +293,7 @@ impl<D: Desk> Known<D> {
         shown(id, title)
     }
 
-    fn list(&mut self, window: Option<WindowId>) -> Result<Vec<Placed>, Error> {
+    pub(crate) fn list(&mut self, window: Option<WindowId>, go: Go) -> Result<Vec<Placed>, Error> {
         self.lists += 1;
         let mut all = Vec::new();
         let inside = match window {
@@ -309,7 +305,7 @@ impl<D: Desk> Known<D> {
                 *list = self.lists;
                 let window = window.clone();
                 self.desk.reaches(&window)?;
-                let found = self.desk.list(&window)?;
+                let found = self.desk.list(&window, go)?;
                 Some((window, id, found))
             }
             None => {
@@ -330,7 +326,7 @@ impl<D: Desk> Known<D> {
                 // The names of the windows are worth something without it too.
                 front.zip(of).and_then(|(front, of)| {
                     self.desk.reaches(&front).ok()?;
-                    let found = self.desk.list(&front).ok()?;
+                    let found = self.desk.list(&front, go).ok()?;
                     Some((front, of, found))
                 })
             }
@@ -500,7 +496,7 @@ mod tests {
             Ok(())
         }
 
-        fn list(&self, _: &u32) -> Result<Vec<Found<Self>>, Error> {
+        fn list(&self, _: &u32, _: Go) -> Result<Vec<Found<Self>>, Error> {
             Ok(Vec::new())
         }
 
@@ -521,7 +517,7 @@ mod tests {
     fn windows_that_answer_slowly_hold_up_no_list() {
         let mut known = Known::new(Slow);
         let begun = Instant::now();
-        let listed = known.list(None).expect("they are listed");
+        let listed = known.list(None, &|| Ok(())).expect("they are listed");
         assert!(begun.elapsed() < FORGETTING * 3, "{:?}", begun.elapsed());
         assert_eq!(known.items.len(), listed.len(), "none is forgotten");
     }

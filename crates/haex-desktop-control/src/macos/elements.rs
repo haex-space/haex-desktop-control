@@ -14,11 +14,11 @@ impl Elements {
     }
 
     /// `what` gets a question to ask right before it does something, because all before that may take long.
-    async fn operate(
+    async fn operate<T: Send + 'static>(
         &self,
         may_act: MayAct,
-        what: impl FnOnce(&Known<Automation>, Go) -> Result<(), Error> + Send + 'static,
-    ) -> Result<(), Error> {
+        what: impl FnOnce(&mut Known<Automation>, Go) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
         let what = move |known: &mut Known<Automation>, waited_for: &dyn Fn() -> bool| {
             what(known, &|| {
                 if waited_for() {
@@ -31,8 +31,13 @@ impl Elements {
         self.0.ask(what).await
     }
 
-    pub(super) async fn list(&self, window: Option<WindowId>) -> Result<Vec<Placed>, Error> {
-        self.0.list(window).await
+    pub(super) async fn list(
+        &self,
+        window: Option<WindowId>,
+        may_act: MayAct,
+    ) -> Result<Vec<Placed>, Error> {
+        self.operate(may_act, move |known, go| known.list(window, go))
+            .await
     }
 
     pub(super) async fn press(&self, element: ElementId, may_act: MayAct) -> Result<(), Error> {

@@ -53,8 +53,15 @@ impl Elements {
         .await
     }
 
-    pub(super) async fn list(&self, window: Option<WindowId>) -> Result<Vec<Placed>, Error> {
-        self.known.list(window).await
+    /// Nothing is held back: listing presses nothing.
+    pub(super) async fn list(
+        &self,
+        window: Option<WindowId>,
+        may_act: MayAct,
+    ) -> Result<Vec<Placed>, Error> {
+        let list =
+            move |known: &mut Known<Automation>, _: &dyn Fn() -> bool| known.list(window, &may_act);
+        self.known.ask(list).await
     }
 
     pub(super) async fn press(&self, element: ElementId, may_act: MayAct) -> Result<(), Error> {

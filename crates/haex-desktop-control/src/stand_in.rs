@@ -437,7 +437,11 @@ impl Screen for StandIn {
         self.world().paint()
     }
 
-    async fn elements(&mut self, window: Option<WindowId>) -> Result<Vec<Element>, Error> {
+    async fn elements(
+        &mut self,
+        window: Option<WindowId>,
+        _: MayAct,
+    ) -> Result<Vec<Element>, Error> {
         self.answer().await;
         let world = self.world();
         let front = world.windows.last().map(|(id, _)| *id);
