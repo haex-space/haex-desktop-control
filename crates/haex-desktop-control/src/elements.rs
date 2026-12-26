@@ -21,6 +21,9 @@ pub(crate) const LONGEST: usize = 4000;
 /// How long a program may take until something it was asked for shows.
 const SOON: Duration = Duration::from_millis(500);
 
+/// How long all windows together may take to say that they are still there. The next list asks the others.
+const FORGETTING: Duration = Duration::from_secs(1);
+
 /// Holds the title of the window again.
 pub(crate) const TITLE_BAR: &str = "title bar";
 
@@ -380,12 +383,17 @@ impl<D: Desk> Known<D> {
 
     fn forget(&mut self) {
         let (lists, desk) = (self.lists, &self.desk);
+        let end = Instant::now() + FORGETTING;
         self.items.retain(|_, item| match item {
             Item::Window {
                 window,
                 title,
                 list,
-            } => desk.is_there(window) && (*list + LISTS > lists || desk.title(window) == *title),
+            } => {
+                Instant::now() >= end
+                    || desk.is_there(window)
+                        && (*list + LISTS > lists || desk.title(window) == *title)
+            }
             Item::Element { list, .. } => *list + LISTS > lists,
         });
         let items = &self.items;
@@ -457,6 +465,65 @@ mod tests {
         assert!(matches!(kept, Err(Error::InvalidStep { .. })), "{kept:?}");
         let unknown = took(old(), "new", || None);
         assert!(matches!(unknown, Err(Error::System(_))), "{unknown:?}");
+    }
+
+    /// Every window takes a while to say that it is there.
+    struct Slow;
+
+    impl Desk for Slow {
+        type Window = u32;
+        type Number = u32;
+        type Reach = ();
+
+        fn new() -> Result<Self, Error> {
+            Ok(Self)
+        }
+
+        fn front(&self) -> Option<u32> {
+            None
+        }
+
+        fn windows(&self) -> Result<Vec<u32>, Error> {
+            Ok((0..100).collect())
+        }
+
+        fn title(&self, window: &u32) -> String {
+            window.to_string()
+        }
+
+        fn is_there(&self, _: &u32) -> bool {
+            std::thread::sleep(Duration::from_millis(100));
+            true
+        }
+
+        fn reaches(&self, _: &u32) -> Result<(), Error> {
+            Ok(())
+        }
+
+        fn list(&self, _: &u32) -> Result<Vec<Found<Self>>, Error> {
+            Ok(Vec::new())
+        }
+
+        fn raise(&self, _: &u32, go: Go) -> Result<(), Error> {
+            go()
+        }
+
+        fn press(&self, (): &(), go: Go) -> Result<(), Error> {
+            go()
+        }
+
+        fn set_text(&self, (): &(), _: &str, go: Go) -> Result<(), Error> {
+            go()
+        }
+    }
+
+    #[test]
+    fn windows_that_answer_slowly_hold_up_no_list() {
+        let mut known = Known::new(Slow);
+        let begun = Instant::now();
+        let listed = known.list(None).expect("they are listed");
+        assert!(begun.elapsed() < FORGETTING * 3, "{:?}", begun.elapsed());
+        assert_eq!(known.items.len(), listed.len(), "none is forgotten");
     }
 
     #[test]

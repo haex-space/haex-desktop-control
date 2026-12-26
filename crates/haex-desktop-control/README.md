@@ -79,7 +79,8 @@ What it does not guarantee:
   works on a thread of its own, so the main thread has to run its event loop, as in every program with windows. Without it the
   step fails after a second and says so.
 - macOS leaves out the windows of the program that uses this library, and programs whose windows are all in the Dock. A closed menu
-  is listed by its name only: press it, and list again for its entries.
+  is listed by its name only: press it, and list again for its entries. The menus are listed with the window in front, because
+  they work on that one.
 - Browsers and programs made with Chromium or Electron list their page on macOS only for assistive tools. To list the elements of
   such a window, the library tells the program that it is one. The program stays in that mode until it ends, which can make it slower.
 - When a program opens a menu or a question by a press, macOS often gets no answer until that is closed. The step then counts as

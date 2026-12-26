@@ -375,6 +375,19 @@ async fn text_edit(session: &Session, folder: &std::path::Path) -> Done {
     if one(&behind, "text field", "")?.value.as_deref() != Some("second") {
         return Err(format!("the window behind tells something else: {}", shown(&behind)).into());
     }
+    if behind.iter().any(|one| one.role == "menu item") {
+        return Err(format!(
+            "menus are listed with the window behind: {}",
+            shown(&behind)
+        )
+        .into());
+    }
+    // The menu is closed by now, and another window could be in front.
+    let entry = one(&open, "menu item", "Select All")?.id;
+    let late = press(session, entry).await;
+    if !matches!(late, Err(Error::ElementGone)) {
+        return Err(format!("an entry of a closed menu answered {late:?}").into());
+    }
     Ok(format!(
         "{} elements in {took:?}, to the front in {raised:?}, menu opened in {opened:?}, chosen in {chosen:?}, in the menu of the right button in {right:?}",
         all.len()

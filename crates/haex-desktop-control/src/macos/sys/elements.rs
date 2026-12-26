@@ -165,15 +165,29 @@ impl Node {
         }
     }
 
+    /// For the questions that follow. The time does not go to others with the same name.
+    fn answers_within(&self, time: Duration) {
+        // SAFETY: only for this element.
+        unsafe { self.0.set_messaging_timeout(time.as_secs_f32()) };
+    }
+
+    /// As long as for all others.
+    fn answers_as_usual(&self) {
+        self.answers_within(Duration::ZERO);
+    }
+
+    /// What it holds may be told. In doubt it is a password field.
+    fn is_open_to_read(&self) -> bool {
+        matches!(self.get("AXSubrole"), Ok(one) if !is_secret(one.as_deref()))
+    }
+
     /// The program has the order when this returns, but may still be at it.
     fn act(&self, action: &str) -> Result<(), Error> {
-        // SAFETY: only for this element. 0 is as long as for all others.
-        unsafe { self.0.set_messaging_timeout(PRESS.as_secs_f32()) };
+        self.answers_within(PRESS);
         let begun = Instant::now();
         // SAFETY: a plain call.
         let answer = unsafe { self.0.perform_action(&CFString::from_str(action)) };
-        // SAFETY: as above.
-        unsafe { self.0.set_messaging_timeout(0.0) };
+        self.answers_as_usual();
         // It answered right before, so it is busy with what was asked of it, and not hanging.
         if answer == AXError::CannotComplete && begun.elapsed() >= PRESS * 9 / 10 {
             return Ok(());
@@ -410,8 +424,11 @@ impl Desk for Automation {
     }
 
     fn is_there(&self, window: &Window) -> bool {
+        window.node.answers_within(PRESS);
+        let role = window.node.get("AXRole");
+        window.node.answers_as_usual();
         // One that does not answer is still there.
-        !matches!(window.node.get("AXRole"), Err(AXError::InvalidUIElement))
+        !matches!(role, Err(AXError::InvalidUIElement))
     }
 
     fn reaches(&self, window: &Window) -> Result<(), Error> {
@@ -453,8 +470,10 @@ impl Desk for Automation {
         go()?;
         if small {
             window.node.set("AXMinimized", CFBoolean::new(false))?;
+            go()?;
         }
         Node::program(window.process).set("AXFrontmost", CFBoolean::new(true))?;
+        go()?;
         window.node.act("AXRaise")?;
         let is_front = || {
             front_process() == Some(window.process)
@@ -475,7 +494,11 @@ impl Desk for Automation {
         let node = &element.node;
         let told = self.same(element)?;
         let way = way(node, &told).ok_or_else(|| invalid("the element cannot be pressed"))?;
-        let menu = open_menu(node, &told);
+        let menu = menu_of(node, &told);
+        // An entry of a closed menu would work on whatever window is in front by now.
+        if menu.as_ref().is_some_and(|menu| !menu.is_open()) {
+            return Err(Error::ElementGone);
+        }
         // Finding the way may have taken long.
         self.same(element)?;
         go()?;
@@ -484,7 +507,7 @@ impl Desk for Automation {
             Way::Set(name) => node.set(name, CFBoolean::new(true))?,
         }
         if let Some(menu) = menu {
-            menu.closes();
+            menu.closes(go)?;
         }
         Ok(())
     }
@@ -505,6 +528,9 @@ impl Desk for Automation {
         // A page drops a text for a field that nobody is in.
         if node.can_set("AXFocused") && node.set("AXFocused", CFBoolean::new(true)).is_ok() {
             soon(|| node.is("AXFocused") == Some(true));
+            // Something may have happened meanwhile.
+            self.same(element)?;
+            go()?;
         }
         node.set("AXValue", &CFString::from_str(text))?;
         if known {
@@ -526,7 +552,7 @@ enum Way {
     Set(&'static str),
 }
 
-/// An open menu, and its name in the menu bar if it hangs there.
+/// A menu, and its name in the menu bar if it hangs there.
 struct Menu {
     menu: Node,
     bar: Option<Node>,
@@ -534,28 +560,58 @@ struct Menu {
 
 impl Menu {
     fn is_open(&self) -> bool {
-        match &self.bar {
-            Some(bar) => bar.is("AXSelected") == Some(true),
+        let (node, answer) = match &self.bar {
+            Some(bar) => {
+                let selected = bar.get("AXSelected");
+                (
+                    bar,
+                    selected.map(|value| value.and_then(|value| is(&value)) == Some(true)),
+                )
+            }
             // The menu of a click with the right button is there only as long as it is open.
-            None => self.menu.text("AXRole").is_some(),
-        }
+            None => (
+                &self.menu,
+                self.menu.get("AXRole").map(|role| role.is_some()),
+            ),
+        };
+        // Without an answer nobody knows, unless the program has ended.
+        answer.unwrap_or_else(|error| {
+            error == AXError::CannotComplete && !matches!(node.done(error), Err(Error::ElementGone))
+        })
     }
 
     /// Waits until it is closed. A program closes it by itself after an entry was pressed, but until then it drops every key.
-    fn closes(&self) {
-        let closed = || !self.is_open();
-        if !soon(closed) && self.menu.act("AXCancel").is_ok() {
-            soon(closed);
+    fn closes(&self, go: Go) -> Result<(), Error> {
+        let closed = || {
+            let node = self.bar.as_ref().unwrap_or(&self.menu);
+            node.answers_within(PRESS);
+            let closed = soon(|| !self.is_open());
+            node.answers_as_usual();
+            closed
+        };
+        if closed() {
+            return Ok(());
         }
+        go()?;
+        if self.menu.act("AXCancel").is_ok() && closed() {
+            return Ok(());
+        }
+        Err(Error::system(
+            "the entry was pressed, but its menu does not close or the program does not tell. Look before you go on",
+        ))
     }
 }
 
-/// The open menu that closes when this entry is pressed. An entry with a menu of its own only opens that.
-fn open_menu(node: &Node, told: &Told) -> Option<Menu> {
+/// The menu of the system that closes when this entry is pressed. An entry with a menu of its own only opens that.
+fn menu_of(node: &Node, told: &Told) -> Option<Menu> {
     if told.role != "AXMenuItem" || !told.children.is_empty() {
         return None;
     }
     let mut menu = node.node("AXParent")?;
+    // One of a page may stay for good. Only those of the system can be cancelled.
+    if !menu.actions().iter().any(|action| action == "AXCancel") {
+        return None;
+    }
     // Menus and entries take turns up to the first menu.
     for _ in 0..MENUS {
         let above = menu.node("AXParent");
@@ -564,7 +620,7 @@ fn open_menu(node: &Node, told: &Told) -> Option<Menu> {
             (Some(entry), Some("AXMenuItem")) => menu = entry.node("AXParent")?,
             (bar, role) => {
                 let bar = bar.filter(|_| role == Some("AXMenuBarItem"));
-                return Some(Menu { menu, bar }).filter(Menu::is_open);
+                return Some(Menu { menu, bar });
             }
         }
     }
@@ -589,10 +645,12 @@ fn way(node: &Node, told: &Told) -> Option<Way> {
 }
 
 impl Automation {
-    /// What is in a window, and its menus if the program is in front.
+    /// What is in a window, and the menus if it is the one in front: they work on that.
     fn within(&self, window: &Window, program: &Node, end: Instant) -> Vec<Found> {
         let mut open = vec![(window.node.clone(), None)];
-        if front_process() == Some(window.process) {
+        if front_process() == Some(window.process)
+            && front_window(window.process).as_ref() == Some(&window.node)
+        {
             // Menus that are open lie beside the windows.
             let beside = program.nodes("AXChildren").into_iter();
             let menus = beside.filter(|one| one.text("AXRole").as_deref() == Some("AXMenu"));
@@ -611,7 +669,7 @@ impl Automation {
                 continue;
             }
             // One that goes away meanwhile is left out.
-            let Ok(told) = self.ask(&node) else {
+            let Ok(told) = self.ask(&node, Some(end)) else {
                 continue;
             };
             let clip = if told.role == "AXMenu" { None } else { clip };
@@ -640,7 +698,8 @@ impl Automation {
         all
     }
 
-    fn ask(&self, node: &Node) -> Result<Told, AXError> {
+    /// After `end` no name is searched any more.
+    fn ask(&self, node: &Node, end: Option<Instant>) -> Result<Told, AXError> {
         let mut values: *const CFArray = std::ptr::null();
         // SAFETY: an array of texts goes in, and an array of as many objects, which belongs to the caller, comes back.
         let values = unsafe {
@@ -704,7 +763,7 @@ impl Automation {
         let mut later = [&placeholder, &help].map(words).into_iter().flatten();
         told.name = names
             .find(|name| !name.trim().is_empty())
-            .or_else(|| other_name(node, &told))
+            .or_else(|| other_name(node, &told, end))
             .or_else(|| later.find(|name| !name.trim().is_empty()))
             .unwrap_or_default();
         Ok(told)
@@ -712,7 +771,7 @@ impl Automation {
 
     /// Programs use an element again for something else, for example for another row of a list that was scrolled.
     fn same(&self, element: &Reach) -> Result<Told, Error> {
-        let told = self.ask(&element.node).or_else(|error| {
+        let told = self.ask(&element.node, None).or_else(|error| {
             element.node.done(error)?;
             Err(Error::ElementGone)
         })?;
@@ -762,7 +821,7 @@ fn error(value: &CFType) -> Option<AXError> {
 }
 
 /// For elements without a name of their own.
-fn other_name(node: &Node, told: &Told) -> Option<String> {
+fn other_name(node: &Node, told: &Told, end: Option<Instant>) -> Option<String> {
     let said = |name: Option<String>| name.filter(|name| !name.trim().is_empty());
     let button = match told.subrole.as_str() {
         "AXCloseButton" => Some("close"),
@@ -777,21 +836,26 @@ fn other_name(node: &Node, told: &Told) -> Option<String> {
     match told.role.as_str() {
         // Its text is what a user would call it.
         "AXStaticText" => said(node.text("AXValue")).map(|name| cut(&name)),
-        "AXRow" | "AXCell" | "AXButton" | "AXLink" => text_inside(&told.children, DEEP),
+        "AXRow" | "AXCell" | "AXButton" | "AXLink" => text_inside(&told.children, DEEP, end),
         "AXTextField" | "AXTextArea" | "AXComboBox" | "AXCheckBox" | "AXRadioButton"
         | "AXPopUpButton" | "AXSlider" => {
             let label = node.node("AXTitleUIElement")?;
-            said(label.text("AXValue")).or_else(|| said(label.text("AXTitle")))
+            let value = label.is_open_to_read().then(|| label.text("AXValue"));
+            said(value.flatten()).or_else(|| said(label.text("AXTitle")))
         }
         _ => None,
     }
 }
 
 /// The first text in the first few elements.
-fn text_inside(children: &[Node], deep: usize) -> Option<String> {
+fn text_inside(children: &[Node], deep: usize, end: Option<Instant>) -> Option<String> {
+    let late = || end.is_some_and(|end| Instant::now() >= end);
     children.iter().take(4).find_map(|child| {
+        if late() {
+            return None;
+        }
         let role = child.text("AXRole")?;
-        if takes_text(&role) && is_secret(child.get("AXSubrole").ok()?.as_deref()) {
+        if takes_text(&role) && !child.is_open_to_read() {
             return None;
         }
         let own = match role.as_str() {
@@ -802,8 +866,8 @@ fn text_inside(children: &[Node], deep: usize) -> Option<String> {
         own.filter(|own| !own.trim().is_empty())
             .map(|own| cut(&own))
             .or_else(|| {
-                let deeper = deep.checked_sub(1)?;
-                text_inside(&child.nodes("AXChildren"), deeper)
+                let deeper = deep.checked_sub(1).filter(|_| !late())?;
+                text_inside(&child.nodes("AXChildren"), deeper, end)
             })
     })
 }
@@ -827,9 +891,7 @@ fn value(node: &Node, told: &Told) -> Option<String> {
         return told.selected.then(|| "selected".into());
     }
     // It may have become a password field since it was asked.
-    if takes_text(&told.role)
-        && !matches!(node.get("AXSubrole"), Ok(one) if !is_secret(one.as_deref()))
-    {
+    if takes_text(&told.role) && !node.is_open_to_read() {
         return None;
     }
     let value = node.get("AXValue").ok()??;
