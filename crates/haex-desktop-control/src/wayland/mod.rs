@@ -2,14 +2,17 @@
 
 mod direct;
 mod keys;
+mod method;
 mod portal;
 mod stream;
+mod strokes;
 mod watch;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::sync::oneshot;
 
 use crate::backend::{Backend, MayAct, Press, Reports, Screen};
 use crate::error::Error;
@@ -175,6 +178,13 @@ impl Screen for Access {
 
     async fn key(&mut self, key: Key, press: Press) -> Result<(), Error> {
         self.portal.send(Input::Key(key, press)).await
+    }
+
+    async fn text_parts(&mut self, text: &str) -> Result<Vec<String>, Error> {
+        let (tell, parts) = oneshot::channel();
+        let text = text.into();
+        self.portal.send(Input::Split { text, tell }).await?;
+        parts.await.map_err(Error::system)
     }
 
     async fn type_text(&mut self, text: &str) -> Result<(), Error> {

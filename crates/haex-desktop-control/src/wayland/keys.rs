@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use xkbcommon::xkb;
 use xkeysym::{Keysym, key};
 
+use super::strokes::MOST;
 use crate::error::Error;
 use crate::types::Key;
 
@@ -16,6 +17,8 @@ pub(super) struct KeyTable {
     /// By layout and symbol.
     keys: HashMap<(u32, u32), u32>,
     layouts: u32,
+    /// The same keyboard, to find what writes a text.
+    text: String,
 }
 
 /// What is down already.
@@ -38,7 +41,7 @@ impl KeyTable {
         let keymap = xkb::Keymap::new_from_string(&context, text.to_owned(), format, flags);
         let keymap = keymap.ok_or_else(|| Error::system("the keyboard's table is not valid"))?;
         let mut keys = HashMap::new();
-        for code in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
+        for code in keymap.min_keycode().raw()..=keymap.max_keycode().raw().min(MOST) {
             if keymap.num_layouts_for_key(code.into()) == 0 {
                 continue;
             }
@@ -53,7 +56,13 @@ impl KeyTable {
         Ok(Self {
             keys,
             layouts: keymap.num_layouts(),
+            text: text.to_owned(),
         })
+    }
+
+    /// The keyboard as the system describes it.
+    pub(super) fn text(&self) -> &str {
+        &self.text
     }
 
     /// The key in this layout.

@@ -18,6 +18,7 @@ use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::oneshot;
 
 use super::keys::{KeyTable, With};
+use super::strokes::Strokes;
 use super::{Devices, Place};
 use crate::backend::Press;
 use crate::error::Error;
@@ -29,6 +30,8 @@ const READY: Duration = Duration::from_secs(2);
 const TAKEN: Duration = Duration::from_secs(5);
 /// One notch of the wheel.
 const NOTCH: i32 = 120;
+/// How long the user may hold a modifier before a text that goes by keys is given up.
+const MODIFIED: Duration = Duration::from_secs(1);
 
 pub(super) enum Input {
     /// To a part of a screen, from 0 to 1 in both directions.
@@ -44,6 +47,11 @@ pub(super) enum Input {
     },
     Key(Key, Press),
     Text(String),
+    /// Tells the parts in which this text can be written. Nothing is sent.
+    Split {
+        text: String,
+        tell: oneshot::Sender<Vec<String>>,
+    },
 }
 
 impl Input {
@@ -59,6 +67,12 @@ struct Known {
     keys: Option<KeyTable>,
     /// The layout in use, of those in the table.
     layout: u32,
+    /// The modifiers that are locked, such as caps lock.
+    locked: u32,
+    /// Modifiers that are down or count for the next key, on any keyboard of the user.
+    modified: bool,
+    /// What writes a text with this keyboard, for the layout and the locked modifiers it was made for.
+    strokes: Option<((u32, u32), Strokes)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +97,8 @@ pub(super) struct Direct {
     /// How often a device was started.
     started: u32,
     down: Vec<Down>,
+    /// The system takes a text as it is. GNOME does not: there it goes by the keys that write it.
+    takes_text: bool,
 }
 
 impl Direct {
@@ -101,6 +117,7 @@ impl Direct {
             devices: Vec::new(),
             started: 0,
             down: Vec::new(),
+            takes_text: false,
         };
         let ready = async {
             loop {
@@ -127,7 +144,7 @@ impl Direct {
             keyboard: self
                 .find::<ei::Keyboard>()
                 .is_ok_and(|(known, _)| known.keys.is_some())
-                && self.offers::<ei::Text>(),
+                && (self.offers::<ei::Text>() || !self.takes_text),
         }
     }
 
@@ -152,6 +169,9 @@ impl Direct {
         let ended = || Error::system("the system ended the access");
         match self.events.next().await.ok_or_else(ended)? {
             Ok(PendingRequestResult::Request(event)) => {
+                if let ei::Event::Seat(_, ei::seat::Event::Capability { interface, .. }) = &event {
+                    self.takes_text |= interface == "ei_text";
+                }
                 self.converter.handle_event(event).map_err(Error::system)?;
             }
             Ok(PendingRequestResult::ParseError(error)) => return Err(Error::system(error)),
@@ -193,6 +213,8 @@ impl Direct {
                 EiEvent::KeyboardModifiers(now) => {
                     if let Some(known) = self.known(&now.device) {
                         known.layout = now.group;
+                        known.locked = now.locked;
+                        known.modified = now.depressed != 0 || now.latched != 0;
                     }
                 }
                 _ => {}
@@ -211,6 +233,9 @@ impl Direct {
             ready: false,
             keys,
             layout: 0,
+            locked: 0,
+            modified: false,
+            strokes: None,
         });
     }
 
@@ -264,8 +289,57 @@ impl Direct {
             .unwrap_or_else(|_| Err(Error::system("the system does not answer for the input")))
     }
 
+    pub(super) fn takes_text(&self) -> bool {
+        self.takes_text
+    }
+
+    /// Before a text that goes by keys, waits until no modifier is down: with a control that the user holds, it would become
+    /// shortcuts. The system also tells late that those of the text before were released. An error means that the
+    /// connection has ended.
+    pub(super) async fn ready_for(&mut self, input: &Input) -> Result<(), Error> {
+        if self.takes_text || !matches!(input, Input::Text(_)) {
+            return Ok(());
+        }
+        let free = async {
+            while self.modified() {
+                self.next().await?;
+            }
+            Ok(())
+        };
+        tokio::time::timeout(MODIFIED, free).await.unwrap_or(Ok(()))
+    }
+
+    fn modified(&self) -> bool {
+        self.find::<ei::Keyboard>()
+            .is_ok_and(|(known, _)| known.modified)
+    }
+
+    /// What writes a text now, and the device that has the keys.
+    fn strokes(&mut self) -> Result<(Device, &Strokes), Error> {
+        let device = self.find::<ei::Keyboard>()?.0.device.clone();
+        let known = self.known(&device).ok_or_else(let_go_already)?;
+        let state = (known.layout, known.locked);
+        if known.strokes.as_ref().is_none_or(|(of, _)| *of != state) {
+            let keys = known.keys.as_ref().ok_or_else(|| Error::Unsupported {
+                reason: "this desktop does not tell its keyboard".into(),
+            })?;
+            known.strokes = Some((state, Strokes::new(keys.text(), state.0, state.1)?));
+        }
+        let (_, strokes) = known.strokes.as_ref().ok_or_else(let_go_already)?;
+        Ok((device, strokes))
+    }
+
     /// The device that got it. None when there was nothing to do.
     fn write(&mut self, input: Input) -> Result<Option<Device>, Error> {
+        if let Input::Split { text, tell } = input {
+            let parts = if self.takes_text {
+                vec![text]
+            } else {
+                self.strokes()?.1.split(&text)?
+            };
+            let _ = tell.send(parts);
+            return Ok(None);
+        }
         // What was held belongs to what comes now: without its control, a shortcut would write a letter.
         if !input.releases() && self.down.iter().any(|down| down.device.is_none()) {
             self.down.retain(|down| down.device.is_some());
@@ -337,6 +411,30 @@ impl Direct {
                     return Ok(None);
                 };
                 interface::<ei::Keyboard>(&device)?.key(code, ei::keyboard::KeyState::Released);
+                Ok(Some(device))
+            }
+            Input::Split { .. } => Ok(None),
+            Input::Text(text) if !self.takes_text => {
+                if self.modified() {
+                    return Err(Error::InvalidStep {
+                        what: "a modifier key is held down on the keyboard, so the text would become shortcuts"
+                            .into(),
+                    });
+                }
+                let (device, strokes) = self.strokes()?;
+                let strokes = strokes.write(&text)?;
+                let keyboard = interface::<ei::Keyboard>(&device)?;
+                let serial = self.converter.connection().serial();
+                for (code, down) in strokes {
+                    let state = if down {
+                        ei::keyboard::KeyState::Press
+                    } else {
+                        ei::keyboard::KeyState::Released
+                    };
+                    keyboard.key(code, state);
+                    // The protocol allows a key only once in each frame.
+                    device.device().frame(serial, microseconds());
+                }
                 Ok(Some(device))
             }
             Input::Text(text) => {
