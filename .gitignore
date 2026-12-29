@@ -2,3 +2,15 @@
 /.worktrees
 /.direnv
 /result
+
+graphify-out/
+.envrc.local
+
+# spaex
+.spaex/manifest.json.lock
+.spaex/install.lock
+.spaex/composer.log
+.spaex/.stale
+# Committed, a fresh checkout would skip installing the Spec Kit extension.
+.specify/extensions/.registry
+__pycache__/

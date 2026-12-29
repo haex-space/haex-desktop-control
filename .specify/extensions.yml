@@ -1,0 +1,41 @@
+installed:
+- reuse
+settings:
+  auto_execute_hooks: true
+hooks:
+  before_plan:
+  - extension: reuse
+    command: speckit.reuse.plan
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.reuse.plan?
+    description: Match the feature against existing code before planning
+    condition: null
+  after_tasks:
+  - extension: reuse
+    command: speckit.reuse.tasks
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.reuse.tasks?
+    description: Check that the tasks carry out the Reuse section
+    condition: null
+  before_implement:
+  - extension: reuse
+    command: speckit.reuse.tasks
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.reuse.tasks?
+    description: Check the tasks against the Reuse section before implementing them
+    condition: null
+  before_taskstoissues:
+  - extension: reuse
+    command: speckit.reuse.tasks
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.reuse.tasks?
+    description: Check the tasks against the Reuse section before exporting them
+    condition: null
