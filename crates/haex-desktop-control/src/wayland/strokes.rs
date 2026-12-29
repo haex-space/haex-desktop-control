@@ -22,6 +22,38 @@ const PAD: std::ops::RangeInclusive<u32> = key::KP_Space..=key::KP_Equal;
 /// Accents that write nothing until the next key.
 const DEAD: std::ops::RangeInclusive<u32> = key::dead_grave..=0xfe93;
 
+/// What an accent and the key after it write.
+#[derive(Default)]
+struct Accents {
+    /// The table of the user, or that of the system if they have none.
+    own: Option<compose::Table>,
+    /// That of the system. A table of the user can lack it. GNOME's input method then still puts an accent on a letter, but
+    /// writes no accent alone, such as `^`.
+    whole: Option<compose::Table>,
+}
+
+type Pair = Box<dyn Fn(xkb::Keysym, xkb::Keysym) -> Option<char>>;
+
+impl Accents {
+    /// In the order in which they count.
+    fn pairs(&self) -> Vec<Pair> {
+        let pair = |table: &compose::Table, letters_only: bool| -> Pair {
+            let table = table.clone();
+            Box::new(move |accent, letter| {
+                let mut state = compose::State::new(&table, compose::STATE_NO_FLAGS);
+                state.feed(accent);
+                state.feed(letter);
+                let composed = state.status() == compose::Status::Composed;
+                let character = composed.then(|| state.utf8()).flatten();
+                only(&character?).filter(|one| !letters_only || one.is_alphabetic())
+            })
+        };
+        let own = self.own.iter().map(|table| pair(table, false));
+        own.chain(self.whole.iter().map(|table| pair(table, true)))
+            .collect()
+    }
+}
+
 /// The keys for one character.
 #[derive(Clone)]
 struct Way {
@@ -45,18 +77,21 @@ impl Strokes {
             .filter_map(std::env::var_os)
             .find(|name| !name.is_empty())
             .unwrap_or_else(|| OsString::from("en_US.UTF-8"));
-        let accents = compose::Table::new_from_locale(&context, &locale, 0).ok();
-        if accents.is_none() {
+        let own = compose::Table::new_from_locale(&context, &locale, 0).ok();
+        let whole = "include \"%S/en_US.UTF-8/Compose\"\n";
+        let whole = compose::Table::new_from_buffer(&context, whole, "en_US.UTF-8", 1, 0).ok();
+        if own.is_none() && whole.is_none() {
             tracing::warn!("no table of accents: characters that need one are refused");
         }
-        Self::with(&context, keyboard, (layout, locked), accents.as_ref())
+        let accents = Accents { own, whole };
+        Self::with(&context, keyboard, (layout, locked), &accents)
     }
 
     fn with(
         context: &xkb::Context,
         keyboard: &str,
         (layout, locked): (u32, u32),
-        accents: Option<&compose::Table>,
+        accents: &Accents,
     ) -> Result<Self, Error> {
         let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
         let keymap = xkb::Keymap::new_from_string(context, keyboard.to_owned(), format, flags);
@@ -114,21 +149,14 @@ impl Strokes {
                 }
             }
         }
-        if let Some(accents) = accents {
-            let mut state = compose::State::new(accents, compose::STATE_NO_FLAGS);
-            for (accent, first) in &dead {
-                for (letter, then) in &plain {
-                    state.reset();
-                    state.feed(*accent);
-                    state.feed(*letter);
-                    if state.status() == compose::Status::Composed
-                        && let Some(character) = only(&state.utf8().unwrap_or_default())
-                    {
-                        of.entry(character).or_insert_with(|| Way {
-                            strokes: [first.as_slice(), then].concat(),
-                            composed: true,
-                        });
-                    }
+        let accents = accents.pairs();
+        for (accent, first) in &dead {
+            for (letter, then) in &plain {
+                if let Some(character) = accents.iter().find_map(|pair| pair(*accent, *letter)) {
+                    of.entry(character).or_insert_with(|| Way {
+                        strokes: [first.as_slice(), then].concat(),
+                        composed: true,
+                    });
                 }
             }
         }
@@ -198,21 +226,25 @@ mod tests {
 "#;
 
     /// A German and an American keyboard, as the system has them.
-    fn keyboard() -> (xkb::Context, xkb::Keymap, compose::Table) {
+    fn keyboard() -> (xkb::Context, xkb::Keymap, Accents) {
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let keymap = xkb::Keymap::new_from_names(&context, "", "", "de,us", "", None, 0);
         let accents = compose::Table::new_from_buffer(&context, ACCENTS, "C", 1, 0);
-        (context, keymap.unwrap(), accents.unwrap())
+        let accents = Accents {
+            own: accents.ok(),
+            whole: None,
+        };
+        (context, keymap.unwrap(), accents)
     }
 
     /// What a program writes when these keys come.
     fn written(layout: u32, locked: u32, text: &str) -> Result<String, Error> {
         let (context, keymap, accents) = keyboard();
         let table = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
-        let strokes = Strokes::with(&context, &table, (layout, locked), Some(&accents))?;
+        let strokes = Strokes::with(&context, &table, (layout, locked), &accents)?;
         let mut keys = xkb::State::new(&keymap);
         keys.update_mask(0, 0, locked, 0, 0, layout);
-        let mut composed = compose::State::new(&accents, compose::STATE_NO_FLAGS);
+        let mut composed = compose::State::new(&accents.own.unwrap(), compose::STATE_NO_FLAGS);
         let mut got = String::new();
         for (code, down) in strokes.write(text)? {
             let code = (code + OFFSET).into();
@@ -261,10 +293,26 @@ mod tests {
             (0, "€", right_alt, 18),
             (1, "$", shift, 5),
         ] {
-            let strokes = Strokes::with(&context, &table, (layout, 0), None).unwrap();
+            let strokes =
+                Strokes::with(&context, &table, (layout, 0), &Accents::default()).unwrap();
             let expected = [(with, true), (code, true), (code, false), (with, false)];
             assert_eq!(strokes.write(character).unwrap(), expected, "{character}");
         }
+    }
+
+    #[test]
+    fn a_table_of_the_user_without_accents_leaves_those_on_letters() {
+        let (context, keymap, system) = keyboard();
+        let table = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
+        let own = "<Multi_key> <a> <a> : \"x\"\n";
+        let accents = Accents {
+            own: compose::Table::new_from_buffer(&context, own, "C", 1, 0).ok(),
+            whole: system.own,
+        };
+        assert!(accents.own.is_some());
+        let strokes = Strokes::with(&context, &table, (0, 0), &accents).unwrap();
+        assert!(strokes.write("é").is_ok());
+        assert!(strokes.write("^").is_err(), "it would be lost");
     }
 
     #[test]
@@ -272,7 +320,7 @@ mod tests {
         let (context, keymap, accents) = keyboard();
         let table = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
         let split = |layout, text| {
-            let strokes = Strokes::with(&context, &table, (layout, 0), Some(&accents));
+            let strokes = Strokes::with(&context, &table, (layout, 0), &accents);
             strokes.unwrap().split(text).unwrap()
         };
         assert_eq!(split(0, "ab^^c dé"), ["ab", "^", "^", "c d", "é"]);

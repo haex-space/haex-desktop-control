@@ -15,6 +15,7 @@ use futures_util::{FutureExt, Stream, StreamExt};
 use tokio::sync::{mpsc, oneshot};
 
 use super::direct::{Direct, Input};
+use super::method::Method;
 use super::watch::Watch;
 use super::{Devices, Place, Shared};
 use crate::error::Error;
@@ -71,12 +72,13 @@ impl Portal {
             if answer.send(Ok(allowed)).is_ok() {
                 let Desk {
                     direct,
+                    method,
                     session,
                     locks,
                     ..
                 } = &mut desk;
                 tokio::select! {
-                    ended = serve(direct, received, &watch) => if ended.is_err() {
+                    ended = serve(direct, method, received, &watch) => if ended.is_err() {
                         watch.ends.sharing_ended();
                     },
                     () = watch_sharing(session, locks, &watch) => {}
@@ -206,6 +208,7 @@ struct Desk {
     /// The session needs it.
     _desktop: RemoteDesktop,
     direct: Direct,
+    method: Method,
     session: Session<RemoteDesktop>,
     locks: BoxStream<'static, bool>,
 }
@@ -214,6 +217,7 @@ impl Desk {
     async fn open(options: AccessOptions) -> Result<(Self, Allowed), Error> {
         // Not the connection `ashpd` shares between all: that one would end with the first thread that used it.
         let connection = zbus::Connection::session().await.map_err(Error::system)?;
+        let method = Method::of(&connection).await;
         let desktop = RemoteDesktop::with_connection(connection.clone())
             .await
             .map_err(refusal)?;
@@ -299,6 +303,7 @@ impl Desk {
         let desk = Self {
             _desktop: desktop,
             direct,
+            method,
             session,
             locks,
         };
@@ -309,6 +314,7 @@ impl Desk {
 /// One after the other: a release never overtakes the press before it. An error means that the system ended the way in.
 async fn serve(
     direct: &mut Direct,
+    method: &Method,
     mut inputs: mpsc::UnboundedReceiver<Order>,
     watch: &Watch,
 ) -> Result<(), Error> {
@@ -325,6 +331,16 @@ async fn serve(
                 };
                 // Nobody waits for it any more, for example after a stop. What is down must still come up.
                 if taken.is_closed() && !input.releases() {
+                    continue;
+                }
+                // Asked before every piece of a text.
+                if matches!(input, Input::Split { .. }) && !direct.takes_text() && method.is_on().await {
+                    let error = Error::InvalidStep {
+                        what: "an input method is on, for example for Chinese, and would make another text of the keys: \
+                               the user has to switch to a plain keyboard layout first"
+                            .into(),
+                    };
+                    let _ = taken.send(Err(error));
                     continue;
                 }
                 if !input.releases() {
@@ -466,8 +482,8 @@ mod tests {
         let released = order(Some(Input::Key(Key::Escape, Press::Up)));
         let last = order(Some(Input::Text("last".into())));
         drop(inputs);
-        let watch = Watch::default();
-        let served = serve(&mut direct, received, &watch);
+        let (watch, method) = (Watch::default(), Method::default());
+        let served = serve(&mut direct, &method, received, &watch);
         let served = tokio::time::timeout(Duration::from_secs(5), served).await;
         served.expect("an end").expect("a connection");
         for answer in [pressed, released, last] {
@@ -502,13 +518,13 @@ mod tests {
         let stopped = order("s");
         let held = order("y");
         drop(inputs);
-        let watch = Watch::default();
+        let (watch, method) = (Watch::default(), Method::default());
         let begun = Instant::now();
         let stop = async {
             tokio::time::sleep(Duration::from_millis(100)).await;
             drop(stopped);
         };
-        let (served, ()) = tokio::join!(serve(&mut direct, received, &watch), stop);
+        let (served, ()) = tokio::join!(serve(&mut direct, &method, received, &watch), stop);
         served.expect("a connection");
         // The first one gave way at once, the second one waited as long as a text may.
         assert!(begun.elapsed() < Duration::from_millis(1900));
@@ -529,7 +545,7 @@ mod tests {
             };
             (portal, gone)
         };
-        let watch = Watch::default();
+        let (watch, method) = (Watch::default(), Method::default());
         let caller = async {
             let mut input = std::pin::pin!(portal.send(Input::Text("on its way".into())));
             // It is given up when the other side has begun with it, but not answered.
@@ -539,7 +555,7 @@ mod tests {
             portal.settled().await.expect("the connection");
             got.try_recv().expect("the text is there");
         };
-        let served = serve(&mut direct, received, &watch);
+        let served = serve(&mut direct, &method, received, &watch);
         let both = async {
             tokio::select! {
                 biased;

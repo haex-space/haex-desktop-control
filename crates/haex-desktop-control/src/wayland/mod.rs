@@ -2,6 +2,7 @@
 
 mod direct;
 mod keys;
+mod method;
 mod portal;
 mod stream;
 mod strokes;

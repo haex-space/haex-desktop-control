@@ -289,6 +289,10 @@ impl Direct {
             .unwrap_or_else(|_| Err(Error::system("the system does not answer for the input")))
     }
 
+    pub(super) fn takes_text(&self) -> bool {
+        self.takes_text
+    }
+
     /// Before a text that goes by keys, waits until no modifier is down: with a control that the user holds, it would become
     /// shortcuts. The system also tells late that those of the text before were released. An error means that the
     /// connection has ended.
