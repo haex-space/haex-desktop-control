@@ -299,6 +299,49 @@ async fn nothing_follows_a_stop_between_two_keys() {
     assert!(!desk.screen.holds_anything());
 }
 
+#[tokio::test]
+async fn a_pause_before_a_series_is_not_put_down_to_its_text() {
+    let mut desk = desk();
+    let steps = [click(FIELD), Step::Type { text: "x".into() }];
+    let picture = desk.picture().await.id;
+    desk.control.user_moved();
+    let failed = desk.hands.run(&steps, Some(picture)).await.failed;
+    let failed = failed.expect("a failure");
+    assert_eq!((failed.step, failed.error), (0, Error::Paused));
+}
+
+/// A step before the text switched the keyboard to another layout.
+#[tokio::test(start_paused = true)]
+async fn a_text_the_keyboard_no_longer_writes_is_not_begun() {
+    let mut desk = desk();
+    let text = format!("{}ü", "x".repeat(150));
+    let steps = [
+        Step::Keys {
+            keys: vec![Key::Super],
+        },
+        typed(&text),
+    ];
+    let switch = |screen: &StandIn| screen.only_writes(Some("x"));
+    desk.screen.after_inputs(1, switch);
+    let report = desk.hands.run(&steps, None).await;
+    assert_eq!(failure(&report), Some((1, "invalid_step")));
+    let typed = |input: &Input| matches!(input, Input::Text(_));
+    assert!(!desk.screen.inputs().iter().any(typed));
+}
+
+/// The user switched it.
+#[tokio::test(start_paused = true)]
+async fn a_text_that_ends_in_the_middle_says_so() {
+    let mut desk = desk();
+    let text = format!("{}ü", "x".repeat(150));
+    let switch = |screen: &StandIn| screen.only_writes(Some("x"));
+    desk.screen.after_inputs(1, switch);
+    let report = desk.hands.run(&[typed(&text)], None).await;
+    assert_eq!(desk.screen.inputs().len(), 1);
+    let error = report.failed.expect("a failure").error.to_string();
+    assert!(error.contains("part of the text is there"), "{error}");
+}
+
 /// One key after the other once brought down the desktop of a user.
 #[tokio::test(start_paused = true)]
 async fn a_text_goes_in_pieces_with_pauses() {

@@ -78,6 +78,8 @@ struct World {
     background: u8,
     refuses: bool,
     hangs: bool,
+    /// The only characters the keyboard writes, if it does not write all.
+    keyboard: Option<String>,
     /// The system tells nothing any more, although it still takes input.
     silent: bool,
     reports: Option<Reports>,
@@ -198,6 +200,11 @@ impl StandIn {
     /// The user says no in the system's dialog.
     pub fn refuse_access(&self) {
         self.world().refuses = true;
+    }
+
+    /// The keyboard writes only these characters from now on, or all of them again.
+    pub fn only_writes(&self, characters: Option<&str>) {
+        self.world().keyboard = characters.map(Into::into);
     }
 
     /// The system no longer answers, or answers again.
@@ -515,6 +522,18 @@ impl Screen for StandIn {
         self.answer().await;
         self.take(Input::Scrolled(right, down));
         Ok(())
+    }
+
+    async fn text_parts(&mut self, text: &str) -> Result<Vec<String>, Error> {
+        self.answer().await;
+        let world = self.world();
+        let writes = |one| world.keyboard.as_ref().is_none_or(|all| all.contains(one));
+        if text.chars().all(writes) {
+            return Ok(vec![text.into()]);
+        }
+        Err(Error::InvalidStep {
+            what: "the keyboard does not have every character of the text".into(),
+        })
     }
 
     async fn type_text(&mut self, text: &str) -> Result<(), Error> {

@@ -38,6 +38,9 @@ const DRAG_MOVES: u32 = 10;
 const PIECE: usize = 100;
 const AFTER_TEXT: Duration = Duration::from_millis(250);
 const MOST_PIECES: usize = 150;
+/// Between the parts of a piece, where the system wants them. On GNOME 51 without a pause, characters with an accent overtook
+/// others; 10 ms were enough on a machine with twice as much to do as it has processors.
+const BETWEEN_PARTS: Duration = Duration::from_millis(50);
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 /// The steps are done; whether they changed something is worth no longer wait.
 const LAST_LOOK: Duration = Duration::from_secs(1);
@@ -83,6 +86,11 @@ fn pieces(text: &str) -> Vec<Piece> {
         pieces.push(Piece::Text(plain));
     }
     pieces
+}
+
+/// What of a text goes as text: line ends and tabs are keys of their own.
+fn plain(text: &str) -> String {
+    text.replace(|one: char| one.is_control(), " ")
 }
 
 /// Before the first step, so that no half of a text is written.
@@ -204,7 +212,11 @@ impl Hands {
 
     pub(crate) async fn run(&mut self, steps: &[Step], picture: Option<PictureId>) -> Report {
         let turn = self.begin_turn();
-        if let Err(failure) = check_texts(steps) {
+        let mut checked = check_texts(steps);
+        if checked.is_ok() {
+            checked = self.writable(steps).await;
+        }
+        if let Err(failure) = checked {
             return Report {
                 done: 0,
                 failed: Some(failure),
@@ -233,6 +245,24 @@ impl Hands {
             failed,
             changed: self.changed().await,
         }
+    }
+
+    /// Some systems know only the characters of the user's keyboard.
+    async fn writable(&mut self, steps: &[Step]) -> Result<(), Failure> {
+        let control = self.control.clone();
+        for (step, one) in steps.iter().enumerate() {
+            let Step::Type { text } = one else { continue };
+            let text = plain(text);
+            tokio::select! {
+                biased;
+                // That is no fault of the text: the series never began.
+                error = control.halted(self.turn) => return Err(Failure { step: 0, error }),
+                parts = self.screen.text_parts(&text) => {
+                    parts.map_err(|error| Failure { step, error })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn changed(&mut self) -> Option<bool> {
@@ -272,27 +302,7 @@ impl Hands {
                 self.may_act().await?;
                 self.screen.scroll(*right, *down).await?;
             }
-            Step::Type { text } => {
-                for piece in pieces(text) {
-                    match piece {
-                        Piece::Text(text) => {
-                            // An earlier series may have been given up in its pause.
-                            self.text_settled().await;
-                            self.may_act().await?;
-                            // Noted first: if the call is given up halfway, it may be typed all the same.
-                            self.typing = true;
-                            self.screen.type_text(&text).await?;
-                            self.text_typed();
-                            self.text_settled().await;
-                        }
-                        Piece::Key(key) => {
-                            self.press(Held::Key(key)).await?;
-                            self.release(Held::Key(key)).await?;
-                            sleep(BETWEEN).await;
-                        }
-                    }
-                }
-            }
+            Step::Type { text } => self.type_text(text).await?,
             Step::Keys { keys } => self.keys(keys).await?,
             Step::PressElement { element } => {
                 let may_act = self.may_act_later().await?;
@@ -453,6 +463,56 @@ impl Hands {
         if let Some(from) = self.text_from {
             sleep_until(from).await;
         }
+    }
+
+    async fn type_text(&mut self, text: &str) -> Result<(), Error> {
+        // The steps before may have changed the keyboard. All of the text, so that no half of it is written.
+        self.screen.text_parts(&plain(text)).await?;
+        let mut begun = false;
+        for piece in pieces(text) {
+            let result = match piece {
+                Piece::Text(text) => self.type_piece(&text, &mut begun).await,
+                Piece::Key(key) => self.type_key(key, &mut begun).await,
+            };
+            match result {
+                Err(Error::InvalidStep { .. }) if begun => {
+                    return Err(Error::InvalidStep {
+                        what: "the keyboard changed while the text was written, or a modifier key was held down. A \
+                               part of the text is there already: look before you go on"
+                            .into(),
+                    });
+                }
+                result => result?,
+            }
+        }
+        Ok(())
+    }
+
+    async fn type_piece(&mut self, text: &str, begun: &mut bool) -> Result<(), Error> {
+        // An earlier series may have been given up in its pause.
+        self.text_settled().await;
+        let parts = self.screen.text_parts(text).await?;
+        for (index, part) in parts.iter().enumerate() {
+            if index > 0 {
+                sleep(BETWEEN_PARTS).await;
+            }
+            self.may_act().await?;
+            // Noted first: if the call is given up halfway, it may be typed all the same.
+            self.typing = true;
+            self.screen.type_text(part).await?;
+            self.text_typed();
+            *begun = true;
+        }
+        self.text_settled().await;
+        Ok(())
+    }
+
+    async fn type_key(&mut self, key: Key, begun: &mut bool) -> Result<(), Error> {
+        self.press(Held::Key(key)).await?;
+        *begun = true;
+        self.release(Held::Key(key)).await?;
+        sleep(BETWEEN).await;
+        Ok(())
     }
 
     async fn press(&mut self, what: Held) -> Result<(), Error> {

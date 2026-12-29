@@ -69,6 +69,12 @@ pub trait Screen: Send {
     /// Turns the wheel by notches.
     async fn scroll(&mut self, right: i32, down: i32) -> Result<(), Error>;
 
+    /// The parts in which the system takes a text, with a short pause between them, or an error if it cannot write all of it.
+    /// This is also asked before the first step of a series, so that no half of a text is written.
+    async fn text_parts(&mut self, text: &str) -> Result<Vec<String>, Error> {
+        Ok(vec![text.into()])
+    }
+
     /// Types a short text without line ends, in one go. No key stays down after it.
     async fn type_text(&mut self, text: &str) -> Result<(), Error>;
 

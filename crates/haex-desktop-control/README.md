@@ -6,8 +6,14 @@ approvals: those are the business of the program that uses it.
 **State**: the rules, a stand-in for tests, Linux with Wayland, Windows and, as a trial, macOS. The elements of windows,
 such as buttons and fields, can be listed and operated on Windows and macOS only. On every other system `system()` answers `Unsupported`.
 
-- **Linux** was tried on COSMIC only. It needs a portal that opens the direct way for input (`ConnectToEIS`) and tells where the
-  pointer is, and `login1`, which tells when the screen is locked. Without `ei_text` there is no keyboard.
+- **Linux** was tried on COSMIC 1.12 and GNOME 51. It needs a portal that opens the direct way for input (`ConnectToEIS`) and
+  tells where the pointer is, and `login1`, which tells when the screen is locked.
+  - In GNOME's dialog the user has to switch on "Allow Remote Interaction". Otherwise the access has pictures only, and `abilities`
+    says so.
+  - GNOME takes no text, only keys (it lacks `ei_text`). There a text is written with the keys of the user's keyboard, and a series
+    with a character that has none, such as an emoji, is refused before its first step. All texts of a series
+    are checked with the layout before it: to type in another one, switch to it in a series of its own. While an input method is
+    on, such as one for Chinese, every text is refused, because the method would make another one of the keys.
 - **Windows** was tried on Windows 11 with one screen. It asks the user nothing: any program may do this there, so the program that
   uses this library has to ask.
 - **macOS** has to be 14 or newer. It ran only on the virtual Macs of GitHub so far, never on a real one with a person at it. The user has to allow the program
@@ -60,6 +66,9 @@ What it does not guarantee:
   as another user on the same desktop.
 - Wayland does not tell who moved the pointer, only where it is. A movement of the user is not noticed where it ends at most 3
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
+- Where a text goes by keys, as on GNOME, a control or shift key that the user presses in the middle of a piece changes what is
+  written. One that is held down already is noticed after a second, and the step fails. That may be in the middle of the text,
+  as with a switch of the layout. The error says so.
 - Windows lets nobody operate a program with higher rights, for example one started as administrator. Such a step fails and says
   so, and while such a window is in front, so does every other one.
 - What a program tells of its elements is its own word. A program may list none, take a press and do nothing or do it only
