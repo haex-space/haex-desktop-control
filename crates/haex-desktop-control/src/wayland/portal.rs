@@ -316,7 +316,7 @@ async fn serve(
         tokio::select! {
             heard = direct.next() => heard?,
             input = inputs.recv() => {
-                let Some(Order { input, to, taken }) = input else {
+                let Some(Order { input, to, mut taken }) = input else {
                     return Ok(());
                 };
                 let Some(input) = input else {
@@ -326,6 +326,14 @@ async fn serve(
                 // Nobody waits for it any more, for example after a stop. What is down must still come up.
                 if taken.is_closed() && !input.releases() {
                     continue;
+                }
+                if !input.releases() {
+                    tokio::select! {
+                        biased;
+                        // A stop while it waits: nothing may follow.
+                        () = taken.closed() => continue,
+                        ready = direct.ready_for(&input) => ready?,
+                    }
                 }
                 if let Some(to) = to {
                     watch.sent(Instant::now(), to);
@@ -424,7 +432,7 @@ fn only_changes(mut last: bool, told: impl Stream<Item = bool>) -> impl Stream<I
 
 #[cfg(test)]
 mod tests {
-    use super::super::direct::tests::{Got, System, connect};
+    use super::super::direct::tests::{Got, System, connect, modifiers_told};
     use super::*;
     use crate::backend::Press;
     use crate::types::Key;
@@ -472,6 +480,41 @@ mod tests {
             Got::Text("last".into()),
         ];
         assert_eq!(got, expected);
+    }
+
+    #[tokio::test]
+    async fn a_text_that_waits_for_the_users_control_does_not_follow_a_stop() {
+        let system = System {
+            text: false,
+            control_held: true,
+            ..System::default()
+        };
+        let (mut direct, got) = connect(system).await;
+        modifiers_told(&mut direct).await;
+        let (inputs, received) = mpsc::unbounded_channel();
+        let order = |text: &str| {
+            let (taken, answer) = oneshot::channel();
+            let input = Some(Input::Text(text.into()));
+            let to = None;
+            assert!(inputs.send(Order { input, to, taken }).is_ok());
+            answer
+        };
+        let stopped = order("s");
+        let held = order("y");
+        drop(inputs);
+        let watch = Watch::default();
+        let begun = Instant::now();
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(stopped);
+        };
+        let (served, ()) = tokio::join!(serve(&mut direct, received, &watch), stop);
+        served.expect("a connection");
+        // The first one gave way at once, the second one waited as long as a text may.
+        assert!(begun.elapsed() < Duration::from_millis(1900));
+        let refused = held.await.expect("an answer");
+        assert!(matches!(refused, Err(Error::InvalidStep { .. })));
+        assert_eq!(got.try_iter().count(), 0);
     }
 
     #[tokio::test]

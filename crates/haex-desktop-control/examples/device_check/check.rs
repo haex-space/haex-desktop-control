@@ -27,6 +27,10 @@ const TEXT: &str = "Grüße, ß € {[()]} Łódź я 😀 The End.";
 #[cfg(windows)]
 const TEXT: &str = "Grüße, ß € {[()]} Łódź я The End.";
 
+/// What every German keyboard writes, and an American one but for the umlauts: some systems take only what has a key.
+const WITH_UMLAUTS: &str = "Grüße, ÄÖÜ {[()]} a^b `c` ~/x é The End.";
+const PLAIN: &str = "Hello, {[()]} a^b `c` ~/x 'd' \"e\" The End.";
+
 /// Asks for the parts that type a lot. They are refused on a real desktop: such a test once brought one down.
 const STRESS: &str = "--stress-in-a-virtual-machine";
 
@@ -503,14 +507,25 @@ async fn others(
 }
 
 async fn text(seen: &Shared, session: &Session) -> Result<(), Failure> {
-    lock(seen).text.clear();
-    let begun = Instant::now();
-    act(seen, session, &[Step::Type { text: TEXT.into() }], None).await?;
-    let took = begun.elapsed();
-    pause(500).await;
-    let got = lock(seen).text.clone();
-    println!("text complete: {}, {took:?}, got {got:?}", got == TEXT);
-    Ok(())
+    for wanted in [TEXT, WITH_UMLAUTS, PLAIN] {
+        lock(seen).text.clear();
+        let text = wanted.into();
+        let begun = Instant::now();
+        let done = act(seen, session, &[Step::Type { text }], None).await;
+        let took = begun.elapsed();
+        pause(500).await;
+        let got = lock(seen).text.clone();
+        match done {
+            Ok(()) => {
+                println!("text complete: {}, {took:?}, got {got:?}", got == wanted);
+                return Ok(());
+            }
+            // Nothing may be written of a text that does not go as a whole.
+            Err(error) if got.is_empty() => println!("text refused: {error}"),
+            Err(error) => return Err(format!("half a text, {got:?}: {error}").into()),
+        }
+    }
+    Err("no text can be written".into())
 }
 
 /// The window does nothing with it.

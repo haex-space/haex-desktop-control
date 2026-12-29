@@ -24,6 +24,8 @@ pub(in crate::wayland) enum Got {
 #[derive(Clone, Copy)]
 pub(in crate::wayland) struct System {
     pub(in crate::wayland) text: bool,
+    /// The user holds control.
+    pub(in crate::wayland) control_held: bool,
     /// It has a pointer device for each screen.
     pub(in crate::wayland) mouse_per_screen: bool,
     /// It pauses its keyboard for a moment after this many inputs.
@@ -38,6 +40,7 @@ impl Default for System {
     fn default() -> Self {
         Self {
             text: true,
+            control_held: false,
             mouse_per_screen: false,
             pause_after: usize::MAX,
             until: usize::MAX,
@@ -109,6 +112,12 @@ fn serve(socket: UnixStream, system: System, got: &Sender<Got>) {
                         };
                         let keys = seat.add_device(Some("keys"), kind, keyboard, add);
                         keys.resumed();
+                        if system.control_held {
+                            let keyboard = keys.interface::<eis::Keyboard>().unwrap();
+                            converter
+                                .handle()
+                                .with_next_serial(|serial| keyboard.modifiers(serial, 4, 0, 0, 0));
+                        }
                         keyboard_device = Some(keys);
                         if system.text {
                             let text = Can::Text.into();
@@ -166,6 +175,17 @@ pub(in crate::wayland) async fn connect(system: System) -> (Direct, Receiver<Got
     std::thread::spawn(move || serve(theirs, system, &send));
     let direct = Direct::open(ours.into(), ALL).await.unwrap();
     (direct, got)
+}
+
+/// Waits until the system has told that the user holds a modifier.
+pub(in crate::wayland) async fn modifiers_told(direct: &mut Direct) {
+    let told = async {
+        while !direct.modified() {
+            direct.next().await.unwrap();
+        }
+    };
+    let told = tokio::time::timeout(Duration::from_secs(5), told).await;
+    told.expect("the modifiers");
 }
 
 fn screen(name: Option<&str>, position: Option<(i32, i32)>) -> Place {
@@ -240,16 +260,35 @@ async fn what_cannot_be_done_is_said_and_the_connection_goes_on() {
 }
 
 #[tokio::test]
-async fn a_system_that_takes_no_text_offers_no_keyboard() {
+async fn a_system_that_takes_no_text_gets_the_keys_that_write_it() {
     let system = System {
         text: false,
         ..System::default()
     };
-    let (mut direct, _got) = connect(system).await;
-    let devices = direct.devices();
-    assert!(devices.pointer && !devices.keyboard, "{devices:?}");
-    let text = send(&mut direct, Input::Text("no".into())).await;
-    assert!(matches!(text, Err(Error::Unsupported { .. })), "{text:?}");
+    let (mut direct, got) = connect(system).await;
+    assert_eq!(direct.devices(), ALL);
+    for text in ["qя", "sя"] {
+        let (tell, _parts) = oneshot::channel();
+        let (split, whole) = (text.into(), text.into());
+        for input in [Input::Split { text: split, tell }, Input::Text(whole)] {
+            let refused = send(&mut direct, input).await;
+            let invalid = matches!(refused, Err(Error::InvalidStep { .. }));
+            assert!(invalid, "{refused:?}");
+        }
+    }
+    let (tell, parts) = oneshot::channel();
+    let text = "ys".into();
+    let fits = send(&mut direct, Input::Split { text, tell }).await;
+    assert_eq!((fits, parts.await), (Ok(()), Ok(vec!["ys".into()])));
+    assert_eq!(got.try_iter().count(), 0, "nothing is half written");
+    send(&mut direct, Input::Text("ys".into())).await.unwrap();
+    let expected = [
+        Got::Key(21, true),
+        Got::Key(21, false),
+        Got::Key(31, true),
+        Got::Key(31, false),
+    ];
+    assert_eq!(got.try_iter().collect::<Vec<_>>(), expected);
 }
 
 #[tokio::test]

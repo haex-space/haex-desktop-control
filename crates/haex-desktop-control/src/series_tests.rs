@@ -300,6 +300,17 @@ async fn nothing_follows_a_stop_between_two_keys() {
 }
 
 /// One key after the other once brought down the desktop of a user.
+#[tokio::test]
+async fn a_pause_before_a_series_is_not_put_down_to_its_text() {
+    let mut desk = desk();
+    let steps = [click(FIELD), Step::Type { text: "x".into() }];
+    let picture = desk.picture().await.id;
+    desk.control.user_moved();
+    let failed = desk.hands.run(&steps, Some(picture)).await.failed;
+    let failed = failed.expect("a failure");
+    assert_eq!((failed.step, failed.error), (0, Error::Paused));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_text_goes_in_pieces_with_pauses() {
     let mut desk = desk();
