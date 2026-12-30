@@ -21,7 +21,8 @@ tracing = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", features = ["remote_desktop", "screencast"] }
-pipewire = "0.10"
+# The crate knows how a picture is turned only with PipeWire 0.3.65, of January 2023. Portals with direct input are newer.
+pipewire = { version = "0.10", features = ["v0_3_65"] }
 reis = { version = "0.7", features = ["tokio"] }
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
 xkbcommon = { version = "0.9", default-features = false }
