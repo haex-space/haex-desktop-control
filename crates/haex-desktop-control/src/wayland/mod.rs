@@ -44,7 +44,11 @@ impl Backend for Wayland {
     async fn access(&self, options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
         let watch = Arc::new(Watch::default());
         let (portal, shared) = Portal::open(options, watch.clone()).await?;
-        let nodes = shared.screens.iter().map(|screen| screen.node).collect();
+        let nodes = shared
+            .screens
+            .iter()
+            .map(|screen| (screen.node, screen.pointer_for));
+        let nodes = nodes.collect();
         let streams = Streams::open(shared.remote, nodes, watch.clone())?;
         // The first picture tells how large the screen is in pixels.
         for feed in streams.feeds() {
@@ -57,6 +61,7 @@ impl Backend for Wayland {
             devices: shared.devices,
             restore_token: shared.restore_token,
             watch,
+            barriers: programs::desktops().iter().any(|name| name == "GNOME"),
         }))
     }
 }
@@ -71,6 +76,9 @@ struct Devices {
 /// A screen as the portal names it.
 struct Shared {
     node: u32,
+    /// The size of the screen for which the system tells the pointer's shape, if not for its pixels. It is smaller than
+    /// those when the screen is scaled.
+    pointer_for: Option<(u32, u32)>,
     name: String,
     place: Place,
 }
@@ -104,6 +112,8 @@ struct Access {
     devices: Devices,
     restore_token: Option<String>,
     watch: Arc<Watch>,
+    /// The desktop stops a pointer that goes past the end of its panel to the next screen, wherever that way leads.
+    barriers: bool,
 }
 
 impl Access {
@@ -112,6 +122,29 @@ impl Access {
         feed.ok_or_else(|| Error::InvalidStep {
             what: format!("there is no screen {}", screen.0),
         })
+    }
+
+    fn size(&self, screen: ScreenId) -> Result<(f64, f64), Error> {
+        let (width, height) = self.feed(screen)?.size_now().unwrap_or((1, 1));
+        Ok((f64::from(width), f64::from(height)))
+    }
+
+    /// From the middle of one screen to the middle of the other no barrier is in the way. Elsewhere the pointer goes at
+    /// once: COSMIC paints it into the picture at every stop, but does not tell of each.
+    fn way(&self, to: Position) -> Result<Vec<Position>, Error> {
+        let left = self.watch.screen();
+        let left = left.filter(|left| self.barriers && *left != to.screen);
+        let mut way = Vec::new();
+        for screen in left.into_iter().chain(left.map(|_| to.screen)) {
+            let (width, height) = self.size(screen)?;
+            way.push(Position {
+                screen,
+                x: width / 2.0,
+                y: height / 2.0,
+            });
+        }
+        way.push(to);
+        Ok(way)
     }
 }
 
@@ -154,14 +187,16 @@ impl Screen for Access {
     }
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
-        let feed = self.feed(to.screen)?;
-        let (width, height) = feed.size_now().unwrap_or((1, 1));
-        let input = Input::Move {
-            to: self.screens[to.screen.0 as usize].place.clone(),
-            x: to.x / f64::from(width),
-            y: to.y / f64::from(height),
-        };
-        self.portal.send_movement(input, to).await
+        for to in self.way(to)? {
+            let (width, height) = self.size(to.screen)?;
+            let input = Input::Move {
+                to: self.screens[to.screen.0 as usize].place.clone(),
+                x: to.x / width,
+                y: to.y / height,
+            };
+            self.portal.send_movement(input, to).await?;
+        }
+        Ok(())
     }
 
     async fn pointer(&mut self) -> Result<Option<Position>, Error> {

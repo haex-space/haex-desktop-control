@@ -8,6 +8,9 @@ such as buttons and fields, can be listed and operated on Windows and macOS only
 
 - **Linux** was tried on COSMIC 1.12 and GNOME 51. It needs a portal that opens the direct way for input (`ConnectToEIS`) and
   tells where the pointer is, and `login1`, which tells when the screen is locked.
+  - It was tried with one and two screens, scaled from 100 to 200 %, in virtual machines. Turned screens, and screens that come
+    or go during a session, were not tried.
+  - On GNOME the pointer goes to another screen by way of the middle of both, because the desktop stops it at the end of its panel.
   - In GNOME's dialog the user has to switch on "Allow Remote Interaction". Otherwise the access has pictures only, and `abilities`
     says so.
   - GNOME takes no text, only keys (it lacks `ei_text`). There a text is written with the keys of the user's keyboard, and a series

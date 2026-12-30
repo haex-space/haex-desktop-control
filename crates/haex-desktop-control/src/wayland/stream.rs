@@ -1,6 +1,6 @@
 //! The shared screens as PipeWire streams: the last picture of each, and the pointer, which comes beside the pixels.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,6 +28,9 @@ const LAG: Duration = Duration::from_millis(150);
 /// Along one side, in pixels.
 const LARGEST_POINTER: u32 = 1024;
 
+/// A stream, and the size of the screen for which its pointer is told, if not for its pixels.
+type Node = (u32, Option<(u32, u32)>);
+
 /// All shared screens. Dropping it ends the thread that reads them.
 pub(super) struct Streams {
     feeds: Vec<Arc<Feed>>,
@@ -35,10 +38,14 @@ pub(super) struct Streams {
 }
 
 impl Streams {
-    pub(super) fn open(remote: OwnedFd, nodes: Vec<u32>, watch: Arc<Watch>) -> Result<Self, Error> {
+    pub(super) fn open(
+        remote: OwnedFd,
+        nodes: Vec<Node>,
+        watch: Arc<Watch>,
+    ) -> Result<Self, Error> {
         let feeds: Vec<Arc<Feed>> = nodes.iter().map(|_| Arc::default()).collect();
         let (end, ended) = pipewire::channel::channel();
-        let screens: Vec<(u32, Arc<Feed>)> = nodes.into_iter().zip(feeds.clone()).collect();
+        let screens: Vec<(Node, Arc<Feed>)> = nodes.into_iter().zip(feeds.clone()).collect();
         std::thread::Builder::new()
             .name("haex-desktop-screen".into())
             .spawn(move || {
@@ -133,6 +140,29 @@ fn shape(
         }
     }
     shape
+}
+
+/// How many pixels stand for one of the desktop's. The longer sides are compared, because a screen may be turned.
+fn scale(pixels: (u32, u32), size: Option<(u32, u32)>) -> f64 {
+    let size = size.map_or(0, |size| size.0.max(size.1));
+    if size == 0 {
+        return 1.0;
+    }
+    let scale = f64::from(pixels.0.max(pixels.1)) / f64::from(size);
+    scale.clamp(1.0, 8.0)
+}
+
+/// The shape with every pixel this many times as large.
+fn enlarged(shape: &[(i32, i32)], scale: f64) -> Vec<(i32, i32)> {
+    let along = |at: i32| {
+        let start = (f64::from(at) * scale).floor() as i32;
+        start..(f64::from(at + 1) * scale).ceil() as i32
+    };
+    let all: HashSet<_> = shape
+        .iter()
+        .flat_map(|(x, y)| along(*y).flat_map(|y| along(*x).map(move |x| (x, y))))
+        .collect();
+    all.into_iter().collect()
 }
 
 /// As the system sent them, because most of them nobody asks for.
@@ -234,7 +264,7 @@ impl Feed {
 
 fn read(
     remote: OwnedFd,
-    screens: &[(u32, Arc<Feed>)],
+    screens: &[(Node, Arc<Feed>)],
     watch: &Arc<Watch>,
     ended: pipewire::channel::Receiver<()>,
 ) -> Result<(), Error> {
@@ -247,7 +277,7 @@ fn read(
         move |()| main_loop.quit()
     });
     let mut streams = Vec::new();
-    for (index, (node, feed)) in screens.iter().enumerate() {
+    for (index, ((node, pointer_for), feed)) in screens.iter().enumerate() {
         let stream = StreamBox::new(
             &core,
             "haex-desktop-control",
@@ -262,6 +292,7 @@ fn read(
             screen: ScreenId(index as u32),
             feed: feed.clone(),
             watch: watch.clone(),
+            pointer_for: *pointer_for,
             format: VideoInfoRaw::default(),
         };
         let listener = reader.listen(&stream)?;
@@ -287,6 +318,7 @@ struct Reader {
     screen: ScreenId,
     feed: Arc<Feed>,
     watch: Arc<Watch>,
+    pointer_for: Option<(u32, u32)>,
     format: VideoInfoRaw,
 }
 
@@ -347,12 +379,18 @@ impl Reader {
                 x: f64::from(pointer.position().x),
                 y: f64::from(pointer.position().y),
             };
-            self.watch.pointer_at(Instant::now(), at);
+            // A system may tell of a pointer that is on the next screen and only reaches into this one. That screen tells
+            // of it too.
+            let (width, height) = (self.format.size().width, self.format.size().height);
+            let inside = |at: f64, size: u32| at >= 0.0 && at < f64::from(size);
+            if inside(at.x, width) && inside(at.y, height) {
+                self.watch.pointer_at(Instant::now(), at);
+            }
             let mut state = self.feed.state();
             let place = (pointer.position().x, pointer.position().y);
             state.pointer.moved(Instant::now(), place);
             // It comes only when it has changed.
-            if let Some(shape) = read_shape(pointer) {
+            if let Some(shape) = read_shape(pointer, scale((width, height), self.pointer_for)) {
                 state.pointer.shape = shape;
             }
         }
@@ -364,7 +402,7 @@ impl Reader {
 }
 
 /// The pointer's new shape. `None` when it says nothing about it, and no pixels when the pointer is invisible.
-fn read_shape(pointer: &MetaCursor) -> Option<Vec<(i32, i32)>> {
+fn read_shape(pointer: &MetaCursor, scale: f64) -> Option<Vec<(i32, i32)>> {
     let bitmap = pointer.bitmap()?;
     if bitmap.offset() == 0 {
         return Some(Vec::new());
@@ -382,7 +420,12 @@ fn read_shape(pointer: &MetaCursor) -> Option<Vec<(i32, i32)>> {
     let bytes = bitmap.bitmap_data()?;
     let alpha = |x: i32, y: i32| bytes[y as usize * stride + x as usize * 4 + alpha];
     let tip = (pointer.hotspot().x, pointer.hotspot().y);
-    Some(shape(alpha, (width as i32, height as i32), tip))
+    let shape = shape(alpha, (width as i32, height as i32), tip);
+    Some(if scale > 1.0 {
+        enlarged(&shape, scale)
+    } else {
+        shape
+    })
 }
 
 fn bytes(object: Object) -> Result<Vec<u8>, Error> {
@@ -433,41 +476,5 @@ fn room_for_pointer() -> Object {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_pointer_covers_its_pixels_and_those_beside_them() {
-        // One visible pixel, at the lower right of a bitmap of 3 x 3, of which the middle clicks.
-        let alpha = |x, y| if (x, y) == (2, 2) { 255 } else { 0 };
-        let shape = shape(alpha, (3, 3), (1, 1));
-        let all: Vec<_> = (0..=2).flat_map(|y| (0..=2).map(move |x| (x, y))).collect();
-        assert_eq!(shape, all);
-        let mut pointer = Pointer {
-            shape,
-            ..Pointer::default()
-        };
-        let begun = Instant::now();
-        pointer.moved(begun, (-1, 5));
-        let on_screen: Vec<_> = pointer.pixels(begun).collect();
-        assert_eq!(on_screen, [(0, 5), (1, 5), (0, 6), (1, 6), (0, 7), (1, 7)]);
-    }
-
-    #[test]
-    fn the_place_the_pointer_just_left_counts_for_a_moment() {
-        let mut pointer = Pointer {
-            shape: vec![(0, 0)],
-            ..Pointer::default()
-        };
-        let begun = Instant::now();
-        let after = |millis| begun + Duration::from_millis(millis);
-        pointer.moved(begun, (1, 1));
-        // It stood there for long and left just now.
-        pointer.moved(after(5000), (2, 2));
-        pointer.moved(after(5010), (3, 3));
-        let covers = |millis| pointer.pixels(after(millis)).collect::<Vec<_>>();
-        assert_eq!(covers(5100), [(1, 1), (2, 2), (3, 3)]);
-        assert_eq!(covers(5155), [(2, 2), (3, 3)]);
-        assert_eq!(covers(9000), [(3, 3)]);
-    }
-}
+#[path = "stream_tests.rs"]
+mod tests;

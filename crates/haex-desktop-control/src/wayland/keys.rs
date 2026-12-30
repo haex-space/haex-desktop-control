@@ -1,7 +1,10 @@
 //! Which key of the user's keyboard stands for a named key or a character of a shortcut.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::os::unix::fs::FileExt;
 
+use reis::event::Device;
 use xkbcommon::xkb;
 use xkeysym::{Keysym, key};
 
@@ -131,6 +134,16 @@ fn symbol(what: Key) -> Result<u32, Error> {
         });
     }
     Ok(symbol)
+}
+
+pub(super) fn read_keys(device: &Device) -> Result<Option<KeyTable>, Error> {
+    let Some(keymap) = device.keymap() else {
+        return Ok(None);
+    };
+    let table = File::from(keymap.fd.try_clone().map_err(Error::system)?);
+    let mut text = vec![0; keymap.size as usize];
+    table.read_exact_at(&mut text, 0).map_err(Error::system)?;
+    KeyTable::parse(&text).map(Some)
 }
 
 #[cfg(test)]
