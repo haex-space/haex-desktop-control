@@ -20,6 +20,9 @@ pub(in crate::wayland) enum Got {
     Text(String),
 }
 
+/// Position, size and scale of a screen.
+pub(in crate::wayland) type Screen = (u32, u32, u32, u32, f32);
+
 /// How the other side behaves.
 #[derive(Clone, Copy)]
 pub(in crate::wayland) struct System {
@@ -34,6 +37,9 @@ pub(in crate::wayland) struct System {
     pub(in crate::wayland) until: usize,
     /// It takes nothing any more after this many inputs, but keeps the connection.
     pub(in crate::wayland) hangs_after: usize,
+    /// What the right screen is after the first input, the second and so on: each time the system replaces its pointer
+    /// device. With an empty one the screen is gone.
+    pub(in crate::wayland) then: &'static [&'static [Screen]],
 }
 
 impl Default for System {
@@ -45,8 +51,25 @@ impl Default for System {
             pause_after: usize::MAX,
             until: usize::MAX,
             hangs_after: usize::MAX,
+            then: &[],
         }
     }
+}
+
+const LEFT: Screen = (0, 0, 1000, 500, 2.0);
+pub(in crate::wayland) const RIGHT: Screen = (1000, 0, 400, 300, 1.0);
+
+fn add_mouse(seat: &reis::request::Seat, screens: &[(&str, Screen)]) -> reis::request::Device {
+    let can = Can::PointerAbsolute | Can::Button | Can::Scroll;
+    let kind = eis::device::DeviceType::Virtual;
+    let mouse = seat.add_device(Some("mouse"), kind, can, |mouse| {
+        for (name, (x, y, width, height, scale)) in screens {
+            mouse.device().region_mapping_id(name);
+            mouse.device().region(*x, *y, *width, *height, *scale);
+        }
+    });
+    mouse.resumed();
+    mouse
 }
 
 /// A system with two screens, the right one smaller.
@@ -60,6 +83,7 @@ fn serve(socket: UnixStream, system: System, got: &Sender<Got>) {
     keymap.write_all(&[0]).unwrap();
     let mut count = 0;
     let mut keyboard_device = None;
+    let mut mouse: Option<reis::request::Device> = None;
     while count < system.until {
         std::thread::sleep(Duration::from_millis(1));
         match context.read() {
@@ -84,26 +108,14 @@ fn serve(socket: UnixStream, system: System, got: &Sender<Got>) {
                 let input = match request {
                     EisRequest::Bind(bind) => {
                         let kind = eis::device::DeviceType::Virtual;
-                        let mouse = Can::PointerAbsolute | Can::Button | Can::Scroll;
-                        let left = |mouse: &reis::request::Device| {
-                            mouse.device().region_mapping_id("left");
-                            mouse.device().region(0, 0, 1000, 500, 2.0);
-                        };
-                        let right = |mouse: &reis::request::Device| {
-                            mouse.device().region_mapping_id("right");
-                            mouse.device().region(1000, 0, 400, 300, 1.0);
-                        };
-                        let seat = &bind.seat;
                         if system.mouse_per_screen {
-                            seat.add_device(Some("left"), kind, mouse, left).resumed();
-                            seat.add_device(Some("right"), kind, mouse, right).resumed();
+                            add_mouse(&bind.seat, &[("left", LEFT)]);
+                            add_mouse(&bind.seat, &[("right", RIGHT)]);
                         } else {
-                            let both = |mouse: &reis::request::Device| {
-                                left(mouse);
-                                right(mouse);
-                            };
-                            seat.add_device(Some("mouse"), kind, mouse, both).resumed();
+                            let both = [("left", LEFT), ("right", RIGHT)];
+                            mouse = Some(add_mouse(&bind.seat, &both));
                         }
+                        let seat = &bind.seat;
                         let keyboard = Can::Keyboard.into();
                         let add = |keyboard: &reis::request::Device| {
                             let keys = keyboard.interface::<eis::Keyboard>().unwrap();
@@ -153,6 +165,12 @@ fn serve(socket: UnixStream, system: System, got: &Sender<Got>) {
                         std::thread::park();
                     }
                 }
+                if let (Some(right), Some(old)) = (system.then.get(count - 1), &mut mouse) {
+                    let right = right.iter().map(|right| ("right", *right));
+                    let screens: Vec<_> = [("left", LEFT)].into_iter().chain(right).collect();
+                    let new = add_mouse(old.seat(), &screens);
+                    std::mem::replace(old, new).remove();
+                }
                 if count == system.pause_after {
                     let keys = keyboard_device.as_ref().unwrap();
                     keys.paused();
@@ -188,7 +206,7 @@ pub(in crate::wayland) async fn modifiers_told(direct: &mut Direct) {
     told.expect("the modifiers");
 }
 
-fn screen(name: Option<&str>, position: Option<(i32, i32)>) -> Place {
+pub(in crate::wayland) fn screen(name: Option<&str>, position: Option<(i32, i32)>) -> Place {
     Place {
         name: name.map(Into::into),
         position,

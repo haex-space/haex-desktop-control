@@ -79,7 +79,8 @@ impl Portal {
                     ..
                 } = &mut desk;
                 tokio::select! {
-                    ended = serve(direct, method, received, &watch) => if ended.is_err() {
+                    ended = serve(direct, method, received, &watch) => if let Err(error) = ended {
+                        tracing::warn!(%error, "the access ends");
                         watch.ends.sharing_ended();
                     },
                     () = watch_sharing(session, locks, &watch) => {}
@@ -291,7 +292,7 @@ impl Desk {
             .await
             .map_err(refusal)?;
         let wanted = allowed_devices(started.devices());
-        let direct = Direct::open(socket, wanted).await?;
+        let mut direct = Direct::open(socket, wanted).await?;
         // Others tell the pointer's shape as large as it is on the screen.
         if desktops().iter().any(|name| name == "COSMIC") {
             for screen in &mut screens {
@@ -300,6 +301,9 @@ impl Desk {
             }
         }
         let offered = direct.devices();
+        if wanted.pointer && offered.pointer {
+            direct.keep(screens.iter().map(|screen| &screen.place));
+        }
         let allowed = Allowed {
             screens,
             devices: Devices {
@@ -328,8 +332,16 @@ async fn serve(
     watch: &Watch,
 ) -> Result<(), Error> {
     loop {
+        let gone = direct.gone_at();
+        let gone = async {
+            match gone {
+                Some(at) => tokio::time::sleep_until(at.into()).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             heard = direct.next() => heard?,
+            () = gone => return Err(Error::system("a shared screen is gone")),
             input = inputs.recv() => {
                 let Some(Order { input, to, mut taken }) = input else {
                     return Ok(());

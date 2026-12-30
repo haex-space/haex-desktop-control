@@ -1,4 +1,4 @@
-use super::super::direct::tests::{Got, System, connect, modifiers_told};
+use super::super::direct::tests::{Got, System, connect, modifiers_told, screen};
 use super::*;
 use crate::backend::Press;
 use crate::types::Key;
@@ -115,4 +115,27 @@ async fn settled_comes_after_an_input_nobody_waits_for() {
     };
     let both = tokio::time::timeout(Duration::from_secs(5), both).await;
     both.expect("an end");
+}
+
+#[tokio::test]
+async fn the_sharing_ends_when_a_shared_screen_stays_away() {
+    let system = System {
+        then: &[&[]],
+        ..System::default()
+    };
+    let (mut direct, _got) = connect(system).await;
+    let shared = ["left", "right"].map(|name| screen(Some(name), None));
+    direct.keep(shared.iter());
+    let (inputs, received) = mpsc::unbounded_channel();
+    let (taken, _answer) = oneshot::channel();
+    let [to, _] = shared;
+    let (x, y) = (0.5, 0.5);
+    let input = Some(Input::Move { to, x, y });
+    let to = None;
+    assert!(inputs.send(Order { input, to, taken }).is_ok());
+    let (watch, method) = (Watch::default(), Method::default());
+    let served = serve(&mut direct, &method, received, &watch);
+    let served = tokio::time::timeout(Duration::from_secs(5), served).await;
+    let error = served.expect("an end").expect_err("a missing screen");
+    assert!(error.to_string().contains("is gone"), "{error}");
 }

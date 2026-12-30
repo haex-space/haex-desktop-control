@@ -3,9 +3,11 @@
 mod direct;
 mod keys;
 mod method;
+mod pointer;
 mod portal;
 mod stream;
 mod strokes;
+mod turned;
 mod watch;
 
 use std::sync::Arc;
