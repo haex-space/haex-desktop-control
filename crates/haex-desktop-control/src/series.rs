@@ -475,12 +475,12 @@ impl Hands {
                 Piece::Key(key) => self.type_key(key, &mut begun).await,
             };
             match result {
-                Err(Error::InvalidStep { .. }) if begun => {
-                    return Err(Error::InvalidStep {
-                        what: "the keyboard changed while the text was written, or a modifier key was held down. A \
-                               part of the text is there already: look before you go on"
-                            .into(),
-                    });
+                Err(Error::InvalidStep { what }) if begun => {
+                    let what = format!(
+                        "the text stopped in the middle, so a part of it is there already: look before you go on. \
+                         Why, with characters counted from where it stopped: {what}"
+                    );
+                    return Err(Error::InvalidStep { what });
                 }
                 result => result?,
             }

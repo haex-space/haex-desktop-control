@@ -334,12 +334,12 @@ async fn a_text_the_keyboard_no_longer_writes_is_not_begun() {
 async fn a_text_that_ends_in_the_middle_says_so() {
     let mut desk = desk();
     let text = format!("{}ü", "x".repeat(150));
-    let switch = |screen: &StandIn| screen.only_writes(Some("x"));
-    desk.screen.after_inputs(1, switch);
+    desk.screen.after_inputs(1, |s| s.only_writes(Some("x")));
     let report = desk.hands.run(&[typed(&text)], None).await;
     assert_eq!(desk.screen.inputs().len(), 1);
     let error = report.failed.expect("a failure").error.to_string();
-    assert!(error.contains("part of the text is there"), "{error}");
+    assert!(error.contains("part of it is there already"), "{error}");
+    assert!(error.ends_with("every character of the text"), "{error}");
 }
 
 /// One key after the other once brought down the desktop of a user.
