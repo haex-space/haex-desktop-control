@@ -89,6 +89,8 @@ pub(super) struct Assistive {
     runtime: Runtime,
     bus: Bus,
     is_awake: bool,
+    /// The programs were told to begin, and nobody waited for them yet.
+    is_waking: bool,
     /// The windows of Chromium that had their time to list a page. Some have none.
     begun: RefCell<HashSet<Node>>,
 }
@@ -100,8 +102,8 @@ pub(super) async fn is_there() -> bool {
 
 impl Desk for Assistive {
     type Window = Node;
-    /// With its role: a program may use the same name again for something else.
-    type Number = (Node, u32);
+    /// With its role and what its row shows: a program may use the same name again for something else.
+    type Number = (Node, u32, String);
     type Reach = Reach;
 
     fn new() -> Result<Self, Error> {
@@ -112,6 +114,7 @@ impl Desk for Assistive {
             runtime,
             bus,
             is_awake: false,
+            is_waking: false,
             begun: RefCell::default(),
         })
     }
@@ -122,7 +125,8 @@ impl Desk for Assistive {
         }
         go()?;
         self.runtime.block_on(async {
-            if self.bus.wake().await? {
+            self.is_waking |= self.bus.wake().await?;
+            if self.is_waking {
                 let waking = async {
                     tokio::time::sleep(WAKING).await;
                     Ok(())
@@ -132,6 +136,7 @@ impl Desk for Assistive {
             Ok::<_, Error>(())
         })?;
         self.is_awake = true;
+        self.is_waking = false;
         Ok(())
     }
 

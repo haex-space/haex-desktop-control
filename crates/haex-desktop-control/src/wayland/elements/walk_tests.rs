@@ -5,7 +5,7 @@ use super::*;
 fn found(role: &'static str, name: &str, press: bool) -> Found {
     let node = Node::desktop();
     Found {
-        number: (node.clone(), 0),
+        number: (node.clone(), 0, String::new()),
         role,
         name: name.into(),
         secret: false,
@@ -134,4 +134,27 @@ fn a_button_knows_the_row_it_is_in() {
     let rows = named(all).into_iter().filter(|one| one.press);
     let rows: Vec<_> = rows.map(|one| one.reach.row.map(|row| row.text)).collect();
     assert_eq!(rows, [Some("First".into()), Some("Second".into()), None]);
+}
+
+#[test]
+fn a_button_of_another_row_has_another_number() {
+    let of = |row| {
+        let all = vec![
+            (vec![0], found("row", row, false)),
+            (vec![0, 0], found("button", "Delete", true)),
+        ];
+        named(all).remove(1).number
+    };
+    assert_eq!(of("First"), of("First"));
+    assert_ne!(of("First"), of("Second"));
+}
+
+#[test]
+fn a_group_is_not_called_after_the_button_in_it() {
+    let all = vec![
+        (vec![0], found("group", "", true)),
+        (vec![0, 0], found("button", "", true)),
+        (vec![0, 0, 0], found("text", "Delete", false)),
+    ];
+    assert_eq!(names(all), ["group ", "button Delete"]);
 }

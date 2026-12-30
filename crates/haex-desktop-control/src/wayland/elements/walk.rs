@@ -188,7 +188,7 @@ impl<'a> Program<'a> {
         // Many programs write the name of a button into it once more.
         let is_told = role == "text" && way.is_none() && shown == around;
         let found = Found {
-            number: (node.clone(), number),
+            number: (node.clone(), number, String::new()),
             role: meaning::role(number, secret),
             secret,
             value: value.filter(|_| !secret),
@@ -258,8 +258,10 @@ struct Nameless {
 impl Nameless {
     /// Nothing more is in it.
     fn close(self, named: &mut [(Vec<usize>, Found)]) {
-        if let Some(taken) = self.taken {
-            call(&mut named[self.at].1, taken);
+        let one = &mut named[self.at].1;
+        // Anything else would look like the button in it.
+        if let Some(taken) = self.taken.filter(|_| is_row(one.role)) {
+            call(one, taken);
         }
     }
 }
@@ -328,7 +330,10 @@ fn in_rows(all: &mut [(Vec<usize>, Found)]) {
     let mut rows: Vec<(Vec<usize>, Called)> = Vec::new();
     for (place, found) in all {
         while rows.pop_if(|(row, _)| !place.starts_with(row)).is_some() {}
-        found.reach.row = rows.last().map(|(_, row)| row.clone());
+        if let Some((_, row)) = rows.last() {
+            found.number.2 = row.text.clone();
+            found.reach.row = Some(row.clone());
+        }
         if is_row(found.role) && !found.name.is_empty() {
             let own = || Called {
                 node: found.reach.node.clone(),
