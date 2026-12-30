@@ -37,7 +37,7 @@ fn a_screen_the_pointer_has_left_says_nothing_new() {
     watch.sent(now, on_the_next(500.0));
     assert!(!watch.is_users(now, at(100.0)));
     assert_eq!(watch.pointer(), None, "it has not arrived");
-    assert_eq!(watch.screen(), Some(ScreenId(1)), "it is on its way");
+    assert_eq!(watch.screen(), Some(ScreenId(0)), "that may be lost");
     assert!(!watch.is_users(now, on_the_next(500.0)));
     assert_eq!(watch.screen(), Some(ScreenId(1)));
     assert!(!watch.is_users(now, at(100.0)));

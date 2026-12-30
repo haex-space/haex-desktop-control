@@ -27,6 +27,8 @@ struct State {
     on: Option<ScreenId>,
     /// Where it was before that movement.
     on_before: Option<ScreenId>,
+    /// The screen that told of it last. A movement that was sent may have been lost.
+    arrived: Option<ScreenId>,
 }
 
 impl Watch {
@@ -67,13 +69,14 @@ impl Watch {
             return false;
         }
         state.on = Some(at.screen);
+        state.arrived = state.on;
         state.pointer = Some(at);
         state.own.is_users(now, at)
     }
 
-    /// The screen it went to last.
+    /// The screen on which it arrived last.
     pub(super) fn screen(&self) -> Option<ScreenId> {
-        self.state().on
+        self.state().arrived
     }
 
     pub(super) fn pointer(&self) -> Option<Position> {

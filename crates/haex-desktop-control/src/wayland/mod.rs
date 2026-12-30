@@ -62,6 +62,7 @@ impl Backend for Wayland {
             restore_token: shared.restore_token,
             watch,
             barriers: programs::desktops().iter().any(|name| name == "GNOME"),
+            pressed: 0,
         }))
     }
 }
@@ -114,6 +115,8 @@ struct Access {
     watch: Arc<Watch>,
     /// The desktop stops a pointer that goes past the end of its panel to the next screen, wherever that way leads.
     barriers: bool,
+    /// How many mouse buttons are down.
+    pressed: u32,
 }
 
 impl Access {
@@ -130,10 +133,11 @@ impl Access {
     }
 
     /// From the middle of one screen to the middle of the other no barrier is in the way. Elsewhere the pointer goes at
-    /// once: COSMIC paints it into the picture at every stop, but does not tell of each.
+    /// once: COSMIC paints it into the picture at every stop, but does not tell of each. So it does with a button down: a
+    /// drag stays on one screen, and a late report of the other must not take it there.
     fn way(&self, to: Position) -> Result<Vec<Position>, Error> {
         let left = self.watch.screen();
-        let left = left.filter(|left| self.barriers && *left != to.screen);
+        let left = left.filter(|left| self.barriers && self.pressed == 0 && *left != to.screen);
         let mut way = Vec::new();
         for screen in left.into_iter().chain(left.map(|_| to.screen)) {
             let (width, height) = self.size(screen)?;
@@ -204,6 +208,10 @@ impl Screen for Access {
     }
 
     async fn button(&mut self, button: Button, press: Press) -> Result<(), Error> {
+        self.pressed = match press {
+            Press::Down => self.pressed + 1,
+            Press::Up => self.pressed.saturating_sub(1),
+        };
         self.portal.send(Input::Button(button, press)).await
     }
 

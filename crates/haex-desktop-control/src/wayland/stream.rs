@@ -293,6 +293,7 @@ fn read(
             feed: feed.clone(),
             watch: watch.clone(),
             pointer_for: *pointer_for,
+            only: screens.len() == 1,
             format: VideoInfoRaw::default(),
         };
         let listener = reader.listen(&stream)?;
@@ -319,6 +320,8 @@ struct Reader {
     feed: Arc<Feed>,
     watch: Arc<Watch>,
     pointer_for: Option<(u32, u32)>,
+    /// No other screen is shared.
+    only: bool,
     format: VideoInfoRaw,
 }
 
@@ -380,10 +383,10 @@ impl Reader {
                 y: f64::from(pointer.position().y),
             };
             // A system may tell of a pointer that is on the next screen and only reaches into this one. That screen tells
-            // of it too.
+            // of it too, if it is shared. With a single one, the user has taken the pointer away.
             let (width, height) = (self.format.size().width, self.format.size().height);
             let inside = |at: f64, size: u32| at >= 0.0 && at < f64::from(size);
-            if inside(at.x, width) && inside(at.y, height) {
+            if self.only || inside(at.x, width) && inside(at.y, height) {
                 self.watch.pointer_at(Instant::now(), at);
             }
             let mut state = self.feed.state();

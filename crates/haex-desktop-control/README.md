@@ -69,6 +69,7 @@ What it does not guarantee:
   as another user on the same desktop.
 - Wayland does not tell who moved the pointer, only where it is. A movement of the user is not noticed where it ends at most 3
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
+  Neither is one to a screen that is not shared, until the pointer comes back.
 - Where a text goes by keys, as on GNOME, a control or shift key that the user presses in the middle of a piece changes what is
   written. One that is held down already is noticed after a second, and the step fails. That may be in the middle of the text,
   as with a switch of the layout. The error says so.
