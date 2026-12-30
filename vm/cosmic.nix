@@ -9,7 +9,14 @@
 # systemd-run --user --pty --setenv=LD_LIBRARY_PATH="$LD_LIBRARY_PATH" device_check --stress-in-a-virtual-machine
 #
 # The desktop then asks for the access: choose the screen in the VNC program and allow it.
-{ check, key }:
+#
+# With `--arg screens 2` it has a second one; `screendump` of the device gpu1 shows it. Each has a graphics card of its own:
+# with two on one card, COSMIC 1.12 crashes now and then in Mesa's software renderer.
+{
+  check,
+  key,
+  screens ? 1,
+}:
 let
   nixpkgs = (builtins.getFlake (toString ../.)).inputs.nixpkgs;
   machine = nixpkgs.lib.nixosSystem {
@@ -77,6 +84,11 @@ let
               "-vnc 127.0.0.1:26"
               "-device usb-ehci"
               "-qmp unix:qmp.sock,server=on,wait=off"
+            ]
+            ++ lib.optionals (screens == 2) [
+              "-vga none"
+              "-device virtio-vga,id=gpu"
+              "-device virtio-gpu-pci,id=gpu1"
             ];
           };
         }

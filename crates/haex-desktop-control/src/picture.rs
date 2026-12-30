@@ -273,9 +273,10 @@ impl Remembered {
                 }
             }
         }
-        // What the pointer hides nobody has looked at. Too much of it is as good as a change.
+        // What the pointer hides nobody has looked at. Too much of it is as good as a change. On a screen scaled to 200 %
+        // it hides more than half at an edge, where the square is smaller.
         let all = width as usize * height as usize;
-        compared * 2 >= all && different * ONE_IN <= compared
+        compared * 4 >= all && different * ONE_IN <= compared
     }
 }
 

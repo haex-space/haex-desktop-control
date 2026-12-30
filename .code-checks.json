@@ -1,7 +1,7 @@
 {
   "baseline": {
     "max-lines": {
-      "crates/haex-desktop-control/examples/device_check/check.rs": 682,
+      "crates/haex-desktop-control/examples/device_check/check.rs": 668,
       "crates/haex-desktop-control/examples/macos_probe/probe.rs": 782,
       "crates/haex-desktop-control/src/elements.rs": 567,
       "crates/haex-desktop-control/src/macos/sys.rs": 556,
@@ -9,8 +9,7 @@
       "crates/haex-desktop-control/src/series.rs": 594,
       "crates/haex-desktop-control/src/series_tests.rs": 712,
       "crates/haex-desktop-control/src/stand_in.rs": 623,
-      "crates/haex-desktop-control/src/wayland/direct.rs": 517,
-      "crates/haex-desktop-control/src/wayland/portal.rs": 569,
+      "crates/haex-desktop-control/src/wayland/direct.rs": 511,
       "crates/haex-desktop-control/src/windows/sys.rs": 705,
       "crates/haex-desktop-control/src/windows/sys/elements.rs": 777
     },
@@ -28,10 +27,7 @@
       "crates/haex-desktop-control/src/told.rs",
       "crates/haex-desktop-control/src/wayland/keys.rs",
       "crates/haex-desktop-control/src/wayland/method.rs",
-      "crates/haex-desktop-control/src/wayland/portal.rs",
-      "crates/haex-desktop-control/src/wayland/stream.rs",
       "crates/haex-desktop-control/src/wayland/strokes.rs",
-      "crates/haex-desktop-control/src/wayland/watch.rs",
       "crates/haex-desktop-control/src/windows/keys.rs",
       "crates/haex-desktop-control/src/windows/sys.rs",
       "crates/haex-desktop-control/src/windows/sys/elements.rs",

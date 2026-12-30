@@ -3,9 +3,7 @@
 //! The portal's single calls are not used. COSMIC works on them at the same time, so that keys overtake each other; it only
 //! taps every key, so that no shortcut can be held; and every character leaves open files waiting in the portal.
 
-use std::fs::File;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -17,7 +15,7 @@ use reis::tokio::{EiEventStream, ei_handshake};
 use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::oneshot;
 
-use super::keys::{KeyTable, With};
+use super::keys::{KeyTable, With, read_keys};
 use super::strokes::Strokes;
 use super::{Devices, Place};
 use crate::backend::Press;
@@ -467,6 +465,12 @@ impl Direct {
         })
     }
 
+    /// How large the screen is for the pointer, which is less than its pixels when it is scaled.
+    pub(super) fn size_of(&self, screen: &Place) -> Option<(u32, u32)> {
+        let (_, _, region) = self.place(screen).ok()?;
+        Some((region.width, region.height))
+    }
+
     fn hold(&mut self, what: What, device: &Device, code: u32) {
         let device = Some(device.clone());
         self.down.push(Down { what, device, code });
@@ -494,16 +498,6 @@ fn interface<T: ei::Interface>(device: &Device) -> Result<T, Error> {
 
 fn let_go_already() -> Error {
     Error::system("the system let go of what was held down")
-}
-
-fn read_keys(device: &Device) -> Result<Option<KeyTable>, Error> {
-    let Some(keymap) = device.keymap() else {
-        return Ok(None);
-    };
-    let table = File::from(keymap.fd.try_clone().map_err(Error::system)?);
-    let mut text = vec![0; keymap.size as usize];
-    table.read_exact_at(&mut text, 0).map_err(Error::system)?;
-    KeyTable::parse(&text).map(Some)
 }
 
 /// By the clock that the protocol asks for.

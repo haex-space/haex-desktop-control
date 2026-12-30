@@ -61,7 +61,7 @@ fn folders() -> Vec<PathBuf> {
 }
 
 /// What the desktop calls itself, the most exact name first.
-fn desktops() -> Vec<String> {
+pub(crate) fn desktops() -> Vec<String> {
     let names = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let names = names.split(':').filter(|name| !name.is_empty());
     names.map(Into::into).collect()

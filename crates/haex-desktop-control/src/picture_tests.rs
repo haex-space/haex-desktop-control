@@ -175,6 +175,24 @@ fn a_painted_pointer_is_no_change() {
     assert!(before.looks_the_same(at, &with(empty, tip)));
 }
 
+/// On COSMIC at 200 % no second step was possible where the pointer was, close to the top of the screen.
+#[test]
+fn a_large_pointer_at_the_edge_leaves_enough_to_see() {
+    let at = Position {
+        screen: SCREEN,
+        x: 100.0,
+        y: 3.0,
+    };
+    // Of the square around it, which has 64 x 35 pixels.
+    let pointer = area(90, 0, 36, 45);
+    let empty = plain(400, 300);
+    let with = |frame: Frame| painted(frame, pointer).with_pointer(pixels(pointer));
+    let (before, _) = remember(&with(empty.clone()), None, None);
+    assert!(before.looks_the_same(at, &with(empty.clone())));
+    let changed = painted(empty, area(70, 0, 15, 15));
+    assert!(!before.looks_the_same(at, &with(changed)));
+}
+
 #[test]
 fn a_size_no_picture_can_have_is_refused() {
     for (width, height) in [(u32::MAX, u32::MAX), (1 << 31, 1 << 31), (0, 5), (2, 2)] {

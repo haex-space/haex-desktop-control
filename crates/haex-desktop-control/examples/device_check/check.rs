@@ -13,6 +13,8 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy, OwnedDisplay
 use winit::keyboard::{Key as WindowKey, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+mod monitors;
+
 type Failure = Box<dyn std::error::Error>;
 
 const GREY: u32 = 0x1e_1e_24;
@@ -63,6 +65,8 @@ fn in_a_virtual_machine() -> bool {
 #[derive(Default)]
 struct Seen {
     size: (u32, u32),
+    /// How many monitors there are, shared or not.
+    monitors: usize,
     focused: bool,
     /// Stops the session when another window gets the focus or this one closes.
     stopper: Option<Stopper>,
@@ -102,6 +106,8 @@ fn lock(seen: &Shared) -> MutexGuard<'_, Seen> {
 
 enum Order {
     Colour(u32),
+    /// Goes to the monitor with this number.
+    Monitor(usize),
     End,
 }
 
@@ -159,12 +165,27 @@ impl ApplicationHandler<Order> for App {
         let context = Context::new(events.owned_display_handle()).expect("a display");
         let surface = Surface::new(&context, window.clone()).expect("a surface");
         window.request_redraw();
+        lock(&self.seen).monitors = events.available_monitors().count();
         self.window = Some((window, surface));
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, order: Order) {
         match order {
             Order::Colour(colour) => self.colour = colour,
+            Order::Monitor(number) => {
+                let monitor = events.available_monitors().nth(number);
+                if let (Some((window, _)), Some(monitor)) = (&self.window, monitor) {
+                    println!(
+                        "monitor {number}: {:?}, {:?}, scale {}",
+                        monitor.name(),
+                        monitor.size(),
+                        monitor.scale_factor()
+                    );
+                    // Some systems leave a window where it is while it is fullscreen.
+                    window.set_fullscreen(None);
+                    window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+                }
+            }
             Order::End => events.exit(),
         }
         if let Some((window, _)) = &self.window {
@@ -181,6 +202,11 @@ impl ApplicationHandler<Order> for App {
                 self.paint().expect("the window can be painted");
                 if let Some(begin) = self.begin.take() {
                     let _ = begin.send(());
+                }
+            }
+            WindowEvent::Resized(_) => {
+                if let Some((window, _)) = &self.window {
+                    window.request_redraw();
                 }
             }
             WindowEvent::CloseRequested => {
@@ -309,7 +335,7 @@ fn find(picture: &Picture, colour: u32) -> Option<Point> {
         x += index as u64 % u64::from(picture.width);
         y += index as u64 / u64::from(picture.width);
     }
-    (count > 400).then(|| Point {
+    (count > 300).then(|| Point {
         x: (x / count) as u32,
         y: (y / count) as u32,
     })
@@ -346,26 +372,12 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
     pause(700).await;
     lock(seen).guard(&session);
 
-    let mut shown = None;
-    for screen in 0..session.screens().len() {
-        let picture = picture(&session, screen).await?;
-        if find(&picture, MARKS[0]).is_some() {
-            shown = Some((screen, picture));
-            // Only the last picture counts.
-            break;
-        }
-    }
-    let (screen, first) = shown.ok_or("the window is on none of the shared screens")?;
-    let points: Vec<Point> = MARKS
-        .iter()
-        .filter_map(|colour| find(&first, *colour))
-        .collect();
-    if points.len() != MARKS.len() {
-        return Err(format!("only {} of {} marks found", points.len(), MARKS.len()).into());
-    }
+    let (screen, first, points) = monitors::shown(&session)
+        .await?
+        .ok_or("the window is on none of the shared screens")?;
     let many = if stress { 500 } else { 100 };
     clicks(seen, &session, first.id, &points, many).await?;
-    pointer_in_picture(seen, &session, screen, points[2]).await?;
+    monitors::pointer_in_picture(seen, &session, screen, points[2]).await?;
     // Only the last picture counts.
     let last = picture(&session, screen).await?;
     others(seen, &session, last.id, &points).await?;
@@ -378,6 +390,7 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
         session
     };
     user(seen, window, &session, screen).await?;
+    monitors::all_monitors(seen, window, &session).await?;
     session.end().await;
     Ok(())
 }
@@ -434,33 +447,6 @@ async fn clicks(
         "the window got {} of them, the slowest {slowest:?} after the step",
         lock(seen).clicks.len() - all
     );
-    Ok(())
-}
-
-/// The pointer must not be in the picture: under it every place would look changed.
-async fn pointer_in_picture(
-    seen: &Shared,
-    session: &Session,
-    screen: usize,
-    mark: Point,
-) -> Result<(), Failure> {
-    let there = picture(session, screen).await?;
-    act(seen, session, &[Step::Move { to: mark }], Some(there.id)).await?;
-    for wait in [0, 50, 300] {
-        pause(wait).await;
-        let picture = picture(session, screen).await?;
-        let around = |at: u32| at - HALF / 2..at + HALF / 2;
-        let [_, red, green, blue] = MARKS[2].to_be_bytes();
-        let others = around(mark.y)
-            .flat_map(|y| around(mark.x).map(move |x| ((y * picture.width + x) * 4) as usize))
-            .filter(|start| {
-                let pixel = &picture.rgba[*start..start + 3];
-                let differs = |(is, wanted): (&u8, u8)| is.abs_diff(wanted) > 12;
-                pixel.iter().zip([red, green, blue]).any(differs)
-            })
-            .count();
-        println!("under the pointer, {wait} ms later: {others} of 400 pixels are not the window's");
-    }
     Ok(())
 }
 

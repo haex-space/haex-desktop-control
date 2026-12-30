@@ -8,6 +8,9 @@ such as buttons and fields, can be listed and operated on Windows and macOS only
 
 - **Linux** was tried on COSMIC 1.12 and GNOME 51. It needs a portal that opens the direct way for input (`ConnectToEIS`) and
   tells where the pointer is, and `login1`, which tells when the screen is locked.
+  - It was tried with one and two screens, scaled from 100 to 200 %, in virtual machines. Turned screens, and screens that come
+    or go during a session, were not tried.
+  - On GNOME the pointer goes to another screen by way of the middle of both, because the desktop stops it at the end of its panel.
   - In GNOME's dialog the user has to switch on "Allow Remote Interaction". Otherwise the access has pictures only, and `abilities`
     says so.
   - GNOME takes no text, only keys (it lacks `ei_text`). There a text is written with the keys of the user's keyboard, and a series
@@ -66,6 +69,7 @@ What it does not guarantee:
   as another user on the same desktop.
 - Wayland does not tell who moved the pointer, only where it is. A movement of the user is not noticed where it ends at most 3
   pixels to each side of the place at which the pointer rested, or of one to which the agent sent it in the last half second.
+  Neither is one to a screen that is not shared, until the pointer comes back.
 - Where a text goes by keys, as on GNOME, a control or shift key that the user presses in the middle of a piece changes what is
   written. One that is held down already is noticed after a second, and the step fails. That may be in the middle of the text,
   as with a switch of the layout. The error says so.
