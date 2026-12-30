@@ -1,6 +1,7 @@
 //! Linux with Wayland: the desktop's portal asks the user, takes the input and shares the screen through PipeWire.
 
 mod direct;
+mod elements;
 mod keys;
 mod method;
 mod pointer;
@@ -17,6 +18,7 @@ use async_trait::async_trait;
 use tokio::sync::oneshot;
 
 use crate::backend::{Backend, MayAct, Press, Reports, Screen};
+use crate::elements::Elements;
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::programs;
@@ -25,10 +27,13 @@ use crate::types::{
     WindowId,
 };
 use direct::Input;
+use elements::Assistive;
 use portal::Portal;
 use stream::{Feed, Streams};
 use watch::Watch;
 
+/// How long the programs may take to hear that nobody listens to them any more.
+const RESTING: Duration = Duration::from_millis(1500);
 /// How long the first picture of a screen may take.
 const FIRST_PICTURE: Duration = Duration::from_secs(5);
 
@@ -38,7 +43,7 @@ pub(crate) struct Wayland;
 impl Backend for Wayland {
     async fn abilities(&self) -> Abilities {
         match portal::abilities().await {
-            Ok(devices) => abilities(devices),
+            Ok(devices) => abilities(devices, elements::is_there().await),
             Err(_) => Abilities::default(),
         }
     }
@@ -56,8 +61,15 @@ impl Backend for Wayland {
         for feed in streams.feeds() {
             feed.size(FIRST_PICTURE).await?;
         }
+        // The rest works without them too.
+        let elements = tokio::task::spawn_blocking(Elements::start).await;
+        let elements = elements.map_err(Error::system).flatten();
+        if let Err(error) = &elements {
+            tracing::warn!(%error, "the elements of windows cannot be listed");
+        }
         Ok(Box::new(Access {
             portal,
+            elements: elements.ok(),
             streams,
             screens: shared.screens,
             devices: shared.devices,
@@ -95,11 +107,20 @@ struct Place {
     only: bool,
 }
 
+/// Elements need neither pointer nor keyboard. But who refused these wants nothing to be pressed or written, by whatever way.
+fn leave_allowed(element: &mut Element, devices: Devices) {
+    element.actions.retain(|action| match action.as_str() {
+        "press" => devices.pointer,
+        "set text" => devices.keyboard,
+        _ => false,
+    });
+}
+
 /// Only pointer and keyboard depend on what the user allowed: no access comes without a screen and the pointer's place.
-fn abilities(devices: Devices) -> Abilities {
+fn abilities(devices: Devices, elements: bool) -> Abilities {
     Abilities {
         picture: true,
-        elements: false,
+        elements,
         element_positions: false,
         pointer: devices.pointer,
         keyboard: devices.keyboard,
@@ -110,6 +131,8 @@ fn abilities(devices: Devices) -> Abilities {
 
 struct Access {
     portal: Portal,
+    /// Missing where the system has no bus for assistive tools.
+    elements: Option<Elements<Assistive>>,
     streams: Streams,
     screens: Vec<Shared>,
     devices: Devices,
@@ -121,7 +144,31 @@ struct Access {
     pressed: u32,
 }
 
+impl Drop for Access {
+    fn drop(&mut self) {
+        if let Some(elements) = &self.elements {
+            elements.rest(RESTING);
+        }
+    }
+}
+
 impl Access {
+    fn assistive(&self) -> Result<&Elements<Assistive>, Error> {
+        self.elements.as_ref().ok_or_else(|| Error::Unsupported {
+            reason: "the system has no bus for assistive tools (at-spi2-core)".into(),
+        })
+    }
+
+    /// The same, to do something with one of them.
+    fn operating(&self, allowed: bool) -> Result<&Elements<Assistive>, Error> {
+        if !allowed {
+            return Err(Error::Unsupported {
+                reason: "the user allowed no input, so elements can be listed only".into(),
+            });
+        }
+        self.assistive()
+    }
+
     fn feed(&self, screen: ScreenId) -> Result<&Arc<Feed>, Error> {
         let feed = self.streams.feeds().get(screen.0 as usize);
         feed.ok_or_else(|| Error::InvalidStep {
@@ -157,7 +204,7 @@ impl Access {
 #[async_trait]
 impl Screen for Access {
     fn abilities(&self) -> Abilities {
-        abilities(self.devices)
+        abilities(self.devices, self.elements.is_some())
     }
 
     fn screens(&self) -> Vec<ScreenInfo> {
@@ -188,8 +235,17 @@ impl Screen for Access {
         self.feed(screen)?.frame()
     }
 
-    async fn elements(&mut self, _: Option<WindowId>, _: MayAct) -> Result<Vec<Element>, Error> {
-        Err(no_elements())
+    async fn elements(
+        &mut self,
+        window: Option<WindowId>,
+        may_act: MayAct,
+    ) -> Result<Vec<Element>, Error> {
+        let listed = self.assistive()?.list(window, may_act).await?;
+        let elements = listed.into_iter().map(|(mut element, _)| {
+            leave_allowed(&mut element, self.devices);
+            element
+        });
+        Ok(elements.collect())
     }
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
@@ -236,17 +292,19 @@ impl Screen for Access {
         self.portal.send(Input::Text(text.into())).await
     }
 
-    async fn press_element(&mut self, _element: ElementId, _may_act: MayAct) -> Result<(), Error> {
-        Err(no_elements())
+    async fn press_element(&mut self, element: ElementId, may_act: MayAct) -> Result<(), Error> {
+        let elements = self.operating(self.devices.pointer)?;
+        elements.press(element, may_act).await
     }
 
     async fn set_element_text(
         &mut self,
-        _element: ElementId,
-        _text: &str,
-        _may_act: MayAct,
+        element: ElementId,
+        text: &str,
+        may_act: MayAct,
     ) -> Result<(), Error> {
-        Err(no_elements())
+        let elements = self.operating(self.devices.keyboard)?;
+        elements.set_text(element, text, may_act).await
     }
 
     async fn settled(&mut self) -> Result<(), Error> {
@@ -258,8 +316,6 @@ impl Screen for Access {
     }
 }
 
-fn no_elements() -> Error {
-    Error::Unsupported {
-        reason: "elements cannot be listed yet".into(),
-    }
-}
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

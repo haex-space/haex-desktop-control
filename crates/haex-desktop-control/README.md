@@ -4,7 +4,7 @@ Lets a program see the screen and operate pointer and keyboard, with a stop that
 approvals: those are the business of the program that uses it.
 
 **State**: the rules, a stand-in for tests, Linux with Wayland, Windows and, as a trial, macOS. The elements of windows,
-such as buttons and fields, can be listed and operated on Windows and macOS only. On every other system `system()` answers `Unsupported`.
+such as buttons and fields, can be listed and operated too, on Linux with limits (see below). On every other system `system()` answers `Unsupported`.
 
 - **Linux** was tried on COSMIC 1.12 and GNOME 51. It needs a portal that opens the direct way for input (`ConnectToEIS`) and
   tells where the pointer is, and `login1`, which tells when the screen is locked.
@@ -20,6 +20,14 @@ such as buttons and fields, can be listed and operated on Windows and macOS only
     with a character that has none, such as an emoji, is refused before its first step. All texts of a series
     are checked with the layout before it: to type in another one, switch to it in a series of its own. While an input method is
     on, such as one for Chinese, every text is refused, because the method would make another one of the keys.
+  - Elements need `at-spi2-core`, which both desktops bring along. They were tried with programs made with GTK 4 and Qt, with
+    Firefox and with Chromium. COSMIC's own programs list none: they wait for a screen reader. Chromium, and programs made with
+    Electron, list theirs only if they were started while a program such as this library was asking for elements.
+  - Wayland tells no program where an element is, so `position` is always empty, and lets none bring a window to the front. The
+    elements of a window behind others can be operated all the same, but to press a field there fails, because what is typed
+    would go to the window in front.
+  - The list holds the windows of all programs, also of those on a screen that the user did not share. Without pointer and keyboard
+    allowed, elements can be listed, but not operated.
 - **Windows** was tried on Windows 11 with one screen. It asks the user nothing: any program may do this there, so the program that
   uses this library has to ask.
 - **macOS** has to be 14 or newer. It ran only on the virtual Macs of GitHub so far, never on a real one with a person at it. The user has to allow the program
@@ -82,7 +90,7 @@ What it does not guarantee:
   later, also after a stop, or give a password field that it does not mark as one.
 - An element is operated only while it still has the name it was listed with. Unlike a click, this does not look at the place on
   the screen. A program that uses an element again for another thing with the same name, such as the button of another row,
-  is not noticed: list again after scrolling.
+  is not noticed: list again after scrolling. Only on Linux the name of the row is compared too.
 - A list leaves out what is scrolled away and ends after 3000 elements, or with the first answer of the program after 5 seconds.
   A program that does not answer holds a call up for 10 seconds at most, and a stop ends the wait at once.
 - Setting a text fails if the program keeps the old one or does not tell. Whether it changed the text, for example to fit a
@@ -91,6 +99,13 @@ What it does not guarantee:
   would skip the checks of a click, and the step fails and says so. For this, clicks and movements that other programs make are
   held back from the search for an element until 0.1 seconds after it was pressed, also those of a program for remote control.
   This ends four seconds after the press at the latest.
+- GTK 4 lets nobody put the cursor into a field or choose an entry of a list. Such elements are listed without `press`: click, or
+  use the keys. It does not mark a password field either. The library knows one by the dots in it, so an empty one counts as a
+  field like any other.
+- A menu of a Qt program opens by a press only after a click or a key went to its window.
+- On Linux the first list takes about 1.5 seconds longer, because many programs begin to tell of their elements only when somebody
+  asks. For that the system switches a setting on, on GNOME `toolkit-accessibility`. The library switches it off again at the
+  end if it was off before, but not after a crash.
 - On macOS a key of a shortcut that is a character, such as the C of Command and C, is looked up on the main thread. A session
   works on a thread of its own, so the main thread has to run its event loop, as in every program with windows. Without it the
   step fails after a second and says so.

@@ -4,6 +4,8 @@
 //! that nobody uses, so it refuses to run on a real one.
 
 #[cfg(target_os = "macos")]
+mod ask;
+#[cfg(target_os = "macos")]
 #[path = "macos_elements/check.rs"]
 mod check;
 

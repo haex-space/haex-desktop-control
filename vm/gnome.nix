@@ -43,6 +43,8 @@ let
           services.openssh.enable = true;
           environment.systemPackages = [
             pkgs.python3Minimal
+            # For the check of the elements.
+            pkgs.zenity
             (pkgs.runCommand "device-check" { } ''
               install -D ${
                 builtins.path {

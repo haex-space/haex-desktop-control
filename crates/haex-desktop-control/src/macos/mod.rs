@@ -1,6 +1,5 @@
 //! macOS: the user allows each program once to see the screen and to operate it. Every movement tells who made it.
 
-mod elements;
 mod keys;
 mod programs;
 mod sys;
@@ -11,14 +10,14 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 
 use crate::backend::{Backend, MayAct, Press, Reports, Screen};
+use crate::elements::Elements;
 use crate::error::Error;
 use crate::picture::Frame;
 use crate::types::{
     Abilities, AccessOptions, Button, Element, ElementId, Key, Position, ScreenId, ScreenInfo,
     WindowId,
 };
-use elements::Elements;
-use sys::{Monitor, Place};
+use sys::{Automation, Monitor, Place};
 use watch::Watcher;
 
 pub(crate) struct Macos;
@@ -100,7 +99,7 @@ struct Clicked {
 struct Access {
     watcher: Watcher,
     monitors: Vec<Monitor>,
-    elements: Elements,
+    elements: Elements<Automation>,
     /// The keys that are down, each with its code.
     keys: Vec<(Key, u16)>,
     buttons: Vec<Button>,

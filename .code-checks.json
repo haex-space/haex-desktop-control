@@ -3,7 +3,6 @@
     "max-lines": {
       "crates/haex-desktop-control/examples/device_check/check.rs": 668,
       "crates/haex-desktop-control/examples/macos_probe/probe.rs": 782,
-      "crates/haex-desktop-control/src/elements.rs": 567,
       "crates/haex-desktop-control/src/macos/sys.rs": 556,
       "crates/haex-desktop-control/src/macos/sys/elements.rs": 1064,
       "crates/haex-desktop-control/src/series.rs": 594,
@@ -14,7 +13,6 @@
     },
     "inline-tests": [
       "crates/haex-desktop-control/src/caller.rs",
-      "crates/haex-desktop-control/src/elements.rs",
       "crates/haex-desktop-control/src/macos/keys.rs",
       "crates/haex-desktop-control/src/macos/mod.rs",
       "crates/haex-desktop-control/src/macos/programs.rs",
