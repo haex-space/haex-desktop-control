@@ -79,7 +79,8 @@ impl Portal {
                     ..
                 } = &mut desk;
                 tokio::select! {
-                    ended = serve(direct, method, received, &watch) => if ended.is_err() {
+                    ended = serve(direct, method, received, &watch) => if let Err(error) = ended {
+                        tracing::warn!(%error, "the access ends");
                         watch.ends.sharing_ended();
                     },
                     () = watch_sharing(session, locks, &watch) => {}

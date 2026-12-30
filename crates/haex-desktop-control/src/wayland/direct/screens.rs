@@ -18,8 +18,23 @@ const REPLACING: Duration = Duration::from_secs(1);
 /// A screen as it was when the user shared it.
 pub(super) struct Kept {
     place: Place,
+    /// Unknown until the system has told of the screen.
+    form: Option<Form>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Form {
     size: (u32, u32),
     scale: f32,
+}
+
+impl Form {
+    fn of(region: &Region) -> Self {
+        Self {
+            size: (region.width, region.height),
+            scale: region.scale,
+        }
+    }
 }
 
 impl Direct {
@@ -58,24 +73,24 @@ impl Direct {
 
     /// From now on the connection ends when one of these screens gets another size or scale, is turned or goes away.
     pub(in crate::wayland) fn keep<'a>(&mut self, screens: impl Iterator<Item = &'a Place>) {
-        let kept = screens.filter_map(|place| {
-            let region = self.region(place)?;
-            Some(Kept {
-                place: place.clone(),
-                size: (region.width, region.height),
-                scale: region.scale,
-            })
+        let kept = screens.map(|place| Kept {
+            place: place.clone(),
+            form: self.region(place).map(Form::of),
         });
         self.kept = kept.collect();
     }
 
     pub(super) fn compare(&mut self) -> Result<(), Error> {
         let mut missing = false;
-        for kept in &self.kept {
-            match self.region(&kept.place) {
-                Some(now) if (now.width, now.height) == kept.size && now.scale == kept.scale => {}
-                Some(_) => return Err(Error::system("a shared screen has changed")),
-                None => missing = true,
+        for index in 0..self.kept.len() {
+            let kept = &self.kept[index];
+            let now = self.region(&kept.place).map(Form::of);
+            match (kept.form, now) {
+                // With a device for each screen, one may come later than the others.
+                (None, _) => self.kept[index].form = now,
+                (Some(_), None) => missing = true,
+                (Some(form), Some(now)) if form == now => {}
+                (Some(_), Some(_)) => return Err(Error::system("a shared screen has changed")),
             }
         }
         self.missing = missing.then(|| self.missing.unwrap_or_else(Instant::now));
@@ -88,12 +103,16 @@ impl Direct {
     }
 }
 
-/// The one that stands for the screen, by its name if the system gives one.
+/// The one that stands for the screen, by its name if the system gives one. One with another name never does: when a screen
+/// goes away, the next one may take its position.
 fn pick(all: Vec<&Region>, to: &Place) -> Option<usize> {
     let named = |region: &&Region| to.name.is_some() && region.mapping_id == to.name;
-    let placed =
-        |region: &&Region| to.position == Some((region.x.cast_signed(), region.y.cast_signed()));
-    let only = (all.len() == 1 && to.only).then_some(0);
+    let unnamed = |region: &Region| to.name.is_none() || region.mapping_id.is_none();
+    let placed = |region: &&Region| {
+        let at = (region.x.cast_signed(), region.y.cast_signed());
+        unnamed(region) && to.position == Some(at)
+    };
+    let only = (all.len() == 1 && to.only && unnamed(all[0])).then_some(0);
     let mut regions = all.iter();
     let named = regions.position(named);
     named.or_else(|| all.iter().position(placed)).or(only)

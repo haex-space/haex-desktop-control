@@ -33,6 +33,8 @@ fn the_pointer_is_turned_the_other_way() {
     assert_eq!(place((0, 1079)), (1079, 1919), "still in the picture");
     let half = Turned::told(Told::ROTATED180).expect("known");
     assert_eq!(half.back(), half);
+    // The pointer of the next screen, which only reaches into this one.
+    assert_eq!(half.place((-3, 5), (1920, 1080)), (1923, 1075));
     let same = Turned::default();
     assert_eq!(same.place((-3, 5), (1920, 1080)), (-3, 5));
 }

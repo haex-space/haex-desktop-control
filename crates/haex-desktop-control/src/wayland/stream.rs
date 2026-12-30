@@ -155,25 +155,31 @@ impl Feed {
         Ok(frame.with_pointer(state.pointer.pixels(Instant::now())))
     }
 
-    /// Copies the pixels without the gaps the system leaves at the end of a row.
-    fn keep(&self, buffer: &mut Buffer<'_>, format: &VideoInfoRaw) {
+    /// Copies the pixels without the gaps the system leaves at the end of a row. An error means that the screen was turned.
+    fn keep(&self, buffer: &mut Buffer<'_>, format: &VideoInfoRaw) -> Result<(), Error> {
         let (width, height) = (format.size().width, format.size().height);
         let turned = turned(buffer);
         let Some(data) = buffer.datas_mut().first_mut() else {
-            return;
+            return Ok(());
         };
         let chunk = data.chunk();
         let row = width as usize * 4;
         let start = chunk.offset() as usize;
         let stride = usize::try_from(chunk.stride()).unwrap_or(0).max(row);
         let Some(bytes) = data.data() else {
-            return;
+            return Ok(());
         };
         let end = start + stride * (height as usize).saturating_sub(1) + row;
         if row == 0 || height == 0 || end > bytes.len() {
-            return;
+            return Ok(());
         }
         let mut state = self.state();
+        // Only a half turn is noticed here. With every other one the devices for input change too.
+        if let Some(before) = &state.pixels
+            && before.turned != turned
+        {
+            return Err(Error::system("a shared screen was turned"));
+        }
         let pixels = state.pixels.get_or_insert_default();
         pixels.width = width;
         pixels.height = height;
@@ -185,6 +191,7 @@ impl Feed {
         }
         drop(state);
         self.changed.notify_waiters();
+        Ok(())
     }
 }
 
@@ -279,8 +286,10 @@ impl Reader {
                         newest = Some(buffer);
                     }
                 }
-                if let Some(buffer) = &mut newest {
-                    reader.feed.keep(buffer, &reader.format);
+                if let Some(buffer) = &mut newest
+                    && let Err(error) = reader.feed.keep(buffer, &reader.format)
+                {
+                    reader.over(&error.to_string());
                 }
             })
             .register()
@@ -288,6 +297,7 @@ impl Reader {
     }
 
     fn over(&self, why: &str) {
+        tracing::warn!(why, "a screen is no longer shared");
         self.feed.fail(&Error::system(why));
         self.watch.ends.sharing_ended();
     }

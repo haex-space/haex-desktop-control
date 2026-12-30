@@ -58,10 +58,11 @@ impl Turned {
     pub(super) fn place(self, (x, y): (i32, i32), came: (u32, u32)) -> (i32, i32) {
         let (width, height) = self.size(came);
         let (x, y) = if self.swapped { (y, x) } else { (x, y) };
-        // A place lies between two pixels: at the very start it is mirrored to the end, which is outside.
+        // A place lies between two pixels: the very start is mirrored to the end, which is outside already. One that was
+        // outside before stays there.
         let mirror = |at: i32, size: u32| {
-            let size = size.cast_signed();
-            (size - at).min(size - 1)
+            let end = size.cast_signed();
+            if at == 0 { end - 1 } else { end - at }
         };
         (
             if self.x { mirror(x, width) } else { x },
