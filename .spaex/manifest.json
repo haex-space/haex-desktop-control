@@ -1,0 +1,28 @@
+{
+  "compounds": [
+    {
+      "molecules": [
+        "com.github.haexmas.atoms.ast-grep",
+        "com.github.haexmas.atoms.code-checks",
+        "com.github.haexmas.atoms.coding-guideline-rust",
+        "com.github.haexmas.atoms.general-coding",
+        "com.github.haexmas.atoms.git-workflow",
+        "com.github.haexmas.atoms.graphify-first-authoring",
+        "com.github.haexmas.atoms.harness-governance",
+        "com.github.haexmas.atoms.nix-devshell-base",
+        "com.github.haexmas.atoms.nix-rust",
+        "com.github.haexmas.atoms.plan-reuse",
+        "com.github.haexmas.atoms.ponytail",
+        "com.github.haexmas.atoms.repo-safety",
+        "com.github.haexmas.atoms.review-comment-labels",
+        "com.github.haexmas.atoms.review-discipline",
+        "com.github.haexmas.atoms.speckit"
+      ],
+      "revision": "1e58737cb832542233c276e53f4d0d337828a944",
+      "source": "https://github.com/haexmas/atoms"
+    }
+  ],
+  "identity": "com.github.haex-space.haex-desktop-control",
+  "spaex_min_version": ">=5.0.0",
+  "spaex_version": "4"
+}

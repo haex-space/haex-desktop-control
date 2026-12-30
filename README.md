@@ -12,4 +12,5 @@ See [crates/haex-desktop-control](crates/haex-desktop-control/README.md) for wha
 cargo fmt --all
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+python3 .code-checks/check.py
 ```
