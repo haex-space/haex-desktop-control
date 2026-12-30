@@ -18,7 +18,8 @@ fn found(role: &'static str, name: &str, press: bool) -> Found {
             name: name.into(),
             role: 0,
             way: None,
-            text: None,
+            called: None,
+            window: Node::desktop(),
         },
     }
 }
@@ -64,7 +65,7 @@ fn what_the_name_came_from_is_known_for_the_press() {
     ];
     let row = named(all).remove(0);
     assert_eq!(row.reach.name, "", "it still has none of its own");
-    let text = row.reach.text.map(|(_, text)| text);
+    let text = row.reach.called.map(|called| called.text);
     assert_eq!(text.as_deref(), Some("First"));
 }
 
@@ -82,4 +83,17 @@ fn a_chosen_row_has_a_name_too_and_a_field_keeps_its_text() {
     ];
     let expected = ["list item First", "text field ", "text written"];
     assert_eq!(names(all), expected);
+}
+
+#[test]
+fn what_holds_others_can_be_pressed_only_with_a_name() {
+    let all = vec![
+        (vec![0], found("group", "", true)),
+        (vec![0, 0], found("text", "Card", false)),
+        (vec![1], found("group", "", true)),
+        (vec![1, 0], found("image", "", false)),
+    ];
+    let pressed: Vec<_> = named(all).into_iter().filter(|one| one.press).collect();
+    assert_eq!(pressed.len(), 1);
+    assert_eq!(pressed[0].name, "Card");
 }

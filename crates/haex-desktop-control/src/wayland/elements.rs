@@ -6,6 +6,8 @@ mod bus;
 mod meaning;
 mod walk;
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -16,7 +18,7 @@ use crate::elements::{self, Desk, Go, cut, invalid, took};
 use crate::error::Error;
 use bus::*;
 use meaning::{State, States};
-use walk::{Program, content, role, shown_text, states};
+use walk::{Program, content, description, role, shown_text, states};
 
 /// How long a whole list may take before the rest is left out.
 const LONGEST_LIST: Duration = Duration::from_secs(5);
@@ -50,8 +52,23 @@ pub(super) struct Reach {
     name: String,
     role: u32,
     way: Option<Way>,
-    /// Has no name of its own and is called after the text in it, which is this one.
-    text: Option<(Node, String)>,
+    /// Set if it has no name of its own.
+    called: Option<Called>,
+    window: Node,
+}
+
+/// What an element without a name is called after.
+struct Called {
+    node: Node,
+    by: By,
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// The text the node shows.
+    Text,
+    Description,
 }
 
 /// What a program tells of a window of its own.
@@ -67,6 +84,8 @@ pub(super) struct Assistive {
     runtime: Runtime,
     bus: Bus,
     is_awake: bool,
+    /// The windows of Chromium that had their time to list a page. Some have none.
+    begun: RefCell<HashSet<Node>>,
 }
 
 /// Whether this system has such a bus at all.
@@ -88,6 +107,7 @@ impl Desk for Assistive {
             runtime,
             bus,
             is_awake: false,
+            begun: RefCell::default(),
         })
     }
 
@@ -154,8 +174,13 @@ impl Desk for Assistive {
                 let mut roots = self.bus.children(window).await?;
                 roots.extend(menus(&self.bus, window).await);
                 let all = program.within(roots, end).await;
-                let is_whole = !program.is_chromium || all.iter().any(|one| one.role == "document");
+                let is_whole = !program.is_chromium
+                    || self.begun.borrow().contains(window)
+                    || all.iter().any(|one| one.role == "document");
                 if is_whole || asked.elapsed() >= PAGE {
+                    if program.is_chromium {
+                        self.begun.borrow_mut().insert(window.clone());
+                    }
                     return Ok(all);
                 }
                 tokio::time::sleep(PAGE / 10).await;
@@ -195,6 +220,12 @@ impl Desk for Assistive {
                     }
                 }
                 Way::Focus => {
+                    // The keys would go to the window in front all the same.
+                    if !states(bus, &element.window).await?.has(State::Active) {
+                        return Err(invalid(
+                            "the window of this field is not in front, so what is typed would go elsewhere. Set its text, or bring the window to the front first",
+                        ));
+                    }
                     go()?;
                     bus.ask(node, COMPONENT, "GrabFocus", &()).await?
                 }
@@ -291,8 +322,14 @@ async fn is_same(bus: &Bus, element: &Reach) -> Result<States, Error> {
     let node = &element.node;
     let (states, role, name) =
         tokio::try_join!(states(bus, node), role(bus, node), bus.name(node))?;
-    let text = match &element.text {
-        Some((node, text)) => shown_text(bus, node).await? == *text,
+    let text = match &element.called {
+        Some(called) => {
+            let now = match called.by {
+                By::Text => shown_text(bus, &called.node).await?,
+                By::Description => description(bus, &called.node).await?,
+            };
+            now == called.text
+        }
         None => true,
     };
     if !states.is_shown() || role != element.role || name != element.name || !text {

@@ -48,6 +48,7 @@ fn only_what_a_click_does_is_a_press() {
     assert_eq!(click(&["Toggle", "Press", "Set Focus"], "button"), Some(1));
     assert_eq!(click(&["Show Menu", "Press"], "button"), Some(1));
     assert_eq!(click(&["Show Menu"], "menu item"), Some(0));
+    assert_eq!(click(&["Show Menu"], "list item"), None);
     assert_eq!(click(&["jump"], "link"), Some(0));
     // The first would show a password, the others do something else than the element is for.
     let others = [

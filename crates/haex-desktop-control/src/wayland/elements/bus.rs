@@ -77,6 +77,11 @@ pub(super) struct Bus {
 
 impl Bus {
     pub(super) async fn open() -> Result<Self, Error> {
+        let opened = tokio::time::timeout(PATIENCE, Self::connect()).await;
+        opened.unwrap_or_else(|_| Err(Error::system("the bus for assistive tools does not answer")))
+    }
+
+    async fn connect() -> Result<Self, Error> {
         let session = zbus::Connection::session().await.map_err(Error::system)?;
         let address: String = call(&session, LAUNCHER, "org.a11y.Bus", "GetAddress", &()).await?;
         let programs = zbus::connection::Builder::address(address.as_str())
@@ -144,7 +149,10 @@ impl Bus {
             &(),
         );
         let own = self.programs.unique_name().map(ToString::to_string);
-        let listeners = listeners.await.unwrap_or_default();
+        // Where nobody can tell whether a screen reader needs it, it stays on.
+        let Ok(listeners) = listeners.await else {
+            return;
+        };
         if listeners.iter().all(|(who, _)| Some(who) == own.as_ref()) {
             let _ = self.switch(false).await;
         }

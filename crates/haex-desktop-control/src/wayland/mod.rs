@@ -62,7 +62,8 @@ impl Backend for Wayland {
             feed.size(FIRST_PICTURE).await?;
         }
         // The rest works without them too.
-        let elements = Elements::start();
+        let elements = tokio::task::spawn_blocking(Elements::start).await;
+        let elements = elements.map_err(Error::system).flatten();
         if let Err(error) = &elements {
             tracing::warn!(%error, "the elements of windows cannot be listed");
         }
@@ -106,6 +107,15 @@ struct Place {
     only: bool,
 }
 
+/// Elements need neither pointer nor keyboard. But who refused these wants nothing to be pressed or written, by whatever way.
+fn leave_allowed(element: &mut Element, devices: Devices) {
+    element.actions.retain(|action| match action.as_str() {
+        "press" => devices.pointer,
+        "set text" => devices.keyboard,
+        _ => false,
+    });
+}
+
 /// Only pointer and keyboard depend on what the user allowed: no access comes without a screen and the pointer's place.
 fn abilities(devices: Devices, elements: bool) -> Abilities {
     Abilities {
@@ -147,6 +157,16 @@ impl Access {
         self.elements.as_ref().ok_or_else(|| Error::Unsupported {
             reason: "the system has no bus for assistive tools (at-spi2-core)".into(),
         })
+    }
+
+    /// The same, to do something with one of them.
+    fn operating(&self, allowed: bool) -> Result<&Elements<Assistive>, Error> {
+        if !allowed {
+            return Err(Error::Unsupported {
+                reason: "the user allowed no input, so elements can be listed only".into(),
+            });
+        }
+        self.assistive()
     }
 
     fn feed(&self, screen: ScreenId) -> Result<&Arc<Feed>, Error> {
@@ -221,7 +241,11 @@ impl Screen for Access {
         may_act: MayAct,
     ) -> Result<Vec<Element>, Error> {
         let listed = self.assistive()?.list(window, may_act).await?;
-        Ok(listed.into_iter().map(|(element, _)| element).collect())
+        let elements = listed.into_iter().map(|(mut element, _)| {
+            leave_allowed(&mut element, self.devices);
+            element
+        });
+        Ok(elements.collect())
     }
 
     async fn move_pointer(&mut self, to: Position) -> Result<(), Error> {
@@ -269,7 +293,8 @@ impl Screen for Access {
     }
 
     async fn press_element(&mut self, element: ElementId, may_act: MayAct) -> Result<(), Error> {
-        self.assistive()?.press(element, may_act).await
+        let elements = self.operating(self.devices.pointer)?;
+        elements.press(element, may_act).await
     }
 
     async fn set_element_text(
@@ -278,7 +303,8 @@ impl Screen for Access {
         text: &str,
         may_act: MayAct,
     ) -> Result<(), Error> {
-        self.assistive()?.set_text(element, text, may_act).await
+        let elements = self.operating(self.devices.keyboard)?;
+        elements.set_text(element, text, may_act).await
     }
 
     async fn settled(&mut self) -> Result<(), Error> {
@@ -289,3 +315,7 @@ impl Screen for Access {
         programs::open(name, may_start).await
     }
 }
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

@@ -72,7 +72,7 @@ fn is_switch(role: u32) -> bool {
 /// In which place among its actions the one is that a click does. Others show a password, open the menu of the right button or
 /// scroll, and some elements offer only what is done with the one around them.
 pub(super) fn click(actions: &[String], role: &str) -> Option<usize> {
-    const WAYS: [&str; 16] = [
+    const WAYS: [&str; 14] = [
         "click",
         "press",
         "toggle",
@@ -86,16 +86,15 @@ pub(super) fn click(actions: &[String], role: &str) -> Option<usize> {
         "expand",
         "collapse",
         "expand or contract",
-        // A menu of Qt has only this one.
-        "show menu",
-        "showmenu",
         DEFAULT,
     ];
     /// Chromium gives it to everything, whether it does something or not.
     const DEFAULT: &str = "dodefault";
     let at = |way: &&str| actions.iter().position(|one| one.eq_ignore_ascii_case(way));
     let mut ways = WAYS.iter().filter(|way| **way != DEFAULT || !holds(role));
-    ways.find_map(at)
+    // A menu of Qt has only this one. Elsewhere in Qt it opens the menu of the right button.
+    let menu = || matches!(role, "menu" | "menu item" | "menu bar").then(|| at(&"show menu"));
+    ways.find_map(at).or_else(|| menu()?)
 }
 
 /// Whether it holds others together or only shows something, so that it is no use without a name.

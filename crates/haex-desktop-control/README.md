@@ -24,7 +24,10 @@ such as buttons and fields, can be listed and operated too, on Linux with limits
     Firefox and with Chromium. COSMIC's own programs list none: they wait for a screen reader. Chromium, and programs made with
     Electron, list theirs only if they were started while a program such as this library was asking for elements.
   - Wayland tells no program where an element is, so `position` is always empty, and lets none bring a window to the front. The
-    elements of a window behind others can be operated all the same.
+    elements of a window behind others can be operated all the same, but to press a field there fails, because what is typed
+    would go to the window in front.
+  - The list holds the windows of all programs, also of those on a screen that the user did not share. Without pointer and keyboard
+    allowed, elements can be listed, but not operated.
 - **Windows** was tried on Windows 11 with one screen. It asks the user nothing: any program may do this there, so the program that
   uses this library has to ask.
 - **macOS** has to be 14 or newer. It ran only on the virtual Macs of GitHub so far, never on a real one with a person at it. The user has to allow the program
