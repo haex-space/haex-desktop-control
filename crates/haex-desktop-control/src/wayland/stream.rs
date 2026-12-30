@@ -297,6 +297,10 @@ impl Reader {
     }
 
     fn over(&self, why: &str) {
+        // After a half turn every picture says so again.
+        if self.feed.state().failed.is_some() {
+            return;
+        }
         tracing::warn!(why, "a screen is no longer shared");
         self.feed.fail(&Error::system(why));
         self.watch.ends.sharing_ended();
