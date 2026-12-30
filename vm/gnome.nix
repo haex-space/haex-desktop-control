@@ -10,7 +10,13 @@
 #
 # The desktop then asks for the access. In the VNC program, switch on "Allow Remote Interaction" and share the screen. The
 # question may be behind the window of the check: Alt and Tab bring it to the front.
-{ check, key }:
+#
+# With `--arg screens 2` it has a second one; `screendump` of the device gpu with the head 1 shows it.
+{
+  check,
+  key,
+  screens ? 1,
+}:
 let
   nixpkgs = (builtins.getFlake (toString ../.)).inputs.nixpkgs;
   machine = nixpkgs.lib.nixosSystem {
@@ -53,6 +59,8 @@ let
             pkgs.stdenv.cc.cc.lib
             pkgs.wayland
           ];
+          # The second screen counts as plugged in only when it is said here.
+          boot.kernelParams = lib.optional (screens == 2) "video=Virtual-2:1920x1080e";
           system.stateVersion = "26.11";
 
           virtualisation = {
@@ -76,6 +84,10 @@ let
               "-vnc 127.0.0.1:27"
               "-device usb-ehci"
               "-qmp unix:qmp.sock,server=on,wait=off"
+            ]
+            ++ lib.optionals (screens == 2) [
+              "-vga none"
+              "-device virtio-vga,id=gpu,max_outputs=2"
             ];
           };
         }
