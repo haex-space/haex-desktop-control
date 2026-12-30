@@ -82,7 +82,9 @@ impl Bus {
     }
 
     async fn connect() -> Result<Self, Error> {
-        let session = zbus::Connection::session().await.map_err(Error::system)?;
+        let session = zbus::connection::Builder::session();
+        let session = session.method_timeout(PATIENCE).build();
+        let session = session.await.map_err(Error::system)?;
         let address: String = call(&session, LAUNCHER, "org.a11y.Bus", "GetAddress", &()).await?;
         let programs = zbus::connection::Builder::address(address.as_str())
             .method_timeout(PATIENCE)

@@ -113,3 +113,10 @@ fn roles_follow_the_numbers_of_the_system() {
         assert_eq!(role(number, true), "password field");
     }
 }
+
+#[test]
+fn a_point_before_an_entry_is_no_text() {
+    assert_eq!(plain("• \u{fffc} Row two "), "Row two");
+    assert_eq!(plain("•\u{fffc}"), "");
+    assert_eq!(plain("one • two"), "one • two");
+}

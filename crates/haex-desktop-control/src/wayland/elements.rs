@@ -28,6 +28,8 @@ const WAKING: Duration = Duration::from_millis(1500);
 const NAMING: Duration = Duration::from_secs(1);
 /// Some programs open a question within the press and answer only when that is closed.
 const PRESS: Duration = Duration::from_millis(500);
+/// How often a list looks whether anybody still wants it.
+const LOOKING: Duration = Duration::from_millis(50);
 
 /// The desktop's own program. Its one window is behind all others and always says that it is the active one.
 const SHELL: &str = "gnome-shell";
@@ -54,10 +56,13 @@ pub(super) struct Reach {
     way: Option<Way>,
     /// Set if it has no name of its own.
     called: Option<Called>,
+    /// The row it is in. Where a program uses its rows again, the button in one looks the same as in all others.
+    row: Option<Called>,
     window: Node,
 }
 
-/// What an element without a name is called after.
+/// What an element shows as its name, and where it has that from.
+#[derive(Debug, Clone)]
 struct Called {
     node: Node,
     by: By,
@@ -118,7 +123,11 @@ impl Desk for Assistive {
         go()?;
         self.runtime.block_on(async {
             if self.bus.wake().await? {
-                tokio::time::sleep(WAKING).await;
+                let waking = async {
+                    tokio::time::sleep(WAKING).await;
+                    Ok(())
+                };
+                wanted(go, waking).await?;
             }
             Ok::<_, Error>(())
         })?;
@@ -162,7 +171,7 @@ impl Desk for Assistive {
     }
 
     fn list(&self, window: &Node, go: Go) -> Result<Vec<Found>, Error> {
-        self.runtime.block_on(async {
+        self.runtime.block_on(wanted(go, async {
             let end = Instant::now() + LONGEST_LIST;
             let program = Program::of(&self.bus, window).await;
             if program.is_chromium {
@@ -185,7 +194,7 @@ impl Desk for Assistive {
                 }
                 tokio::time::sleep(PAGE / 10).await;
             }
-        })
+        }))
     }
 
     /// Wayland leaves this to the user.
@@ -221,7 +230,7 @@ impl Desk for Assistive {
                 }
                 Way::Focus => {
                     // The keys would go to the window in front all the same.
-                    if !states(bus, &element.window).await?.has(State::Active) {
+                    if !has_keys(bus, &element.window).await? {
                         return Err(invalid(
                             "the window of this field is not in front, so what is typed would go elsewhere. Set its text, or bring the window to the front first",
                         ));
@@ -270,6 +279,33 @@ impl Desk for Assistive {
             self.runtime.block_on(content(bus, &element.node)).ok()
         })
     }
+}
+
+/// Gives up `work` as soon as nobody may go on. The end of an access waits for it.
+async fn wanted<T>(go: Go<'_>, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    let ended = async {
+        loop {
+            tokio::time::sleep(LOOKING).await;
+            if let Err(error) = go() {
+                return error;
+            }
+        }
+    };
+    tokio::select! {
+        done = work => done,
+        error = ended => Err(error),
+    }
+}
+
+/// Whether what is typed goes to this window. The desktop's own one always says so, but has them only if no other one does.
+async fn has_keys(bus: &Bus, window: &Node) -> Result<bool, Error> {
+    let tops = tops(bus).await?;
+    let is_shell = tops.iter().any(|top| top.is_shell && top.node == *window);
+    let mut active = tops.iter().filter(|top| is_active(top));
+    Ok(match active.next() {
+        Some(top) => top.node == *window || active.any(|top| top.node == *window),
+        None => is_shell,
+    })
 }
 
 fn is_active(top: &Top) -> bool {
@@ -322,16 +358,14 @@ async fn is_same(bus: &Bus, element: &Reach) -> Result<States, Error> {
     let node = &element.node;
     let (states, role, name) =
         tokio::try_join!(states(bus, node), role(bus, node), bus.name(node))?;
-    let text = match &element.called {
-        Some(called) => {
-            let now = match called.by {
-                By::Text => shown_text(bus, &called.node).await?,
-                By::Description => description(bus, &called.node).await?,
-            };
-            now == called.text
-        }
-        None => true,
-    };
+    let mut text = true;
+    for called in element.called.iter().chain(&element.row) {
+        let now = match called.by {
+            By::Text => shown_text(bus, &called.node).await?,
+            By::Description => description(bus, &called.node).await?,
+        };
+        text &= now == called.text;
+    }
     if !states.is_shown() || role != element.role || name != element.name || !text {
         Err(Error::ElementGone)
     } else if !states.has(State::Sensitive) {

@@ -74,7 +74,7 @@ impl<'a> Program<'a> {
         while !open.is_empty() && seen.len() <= MOST_ASKED {
             let mut answers = stream::iter(open.drain(..))
                 .map(|one| self.tell(one))
-                .buffered(AT_ONCE);
+                .buffer_unordered(AT_ONCE);
             let mut next = Vec::new();
             loop {
                 let Ok(answer) = timeout_at(end, answers.next()).await else {
@@ -154,7 +154,10 @@ impl<'a> Program<'a> {
         };
         let (children, value, way) = tokio::join!(children(bus, &node, is_password), value, way);
         let secret = is_password || edits && value.as_deref().is_some_and(meaning::is_hidden);
-        let (shown, by) = if name.is_empty() {
+        // In Chromium the point before a row is a text in it.
+        let may_be_point = role == "text" || is_row(role);
+        let is_nameless = name.is_empty() || may_be_point && meaning::plain(&name).is_empty();
+        let (shown, by) = if is_nameless {
             // Firefox gives a text to whatever holds it, such as a cell, and not to an element of its own.
             let text = if has(TEXT) && !edits {
                 shown_text(bus, &node).await.unwrap_or_default()
@@ -199,6 +202,7 @@ impl<'a> Program<'a> {
                 role: number,
                 way,
                 called,
+                row: None,
                 window: self.window.clone(),
             },
         };
@@ -239,38 +243,102 @@ async fn children(bus: &Bus, node: &Node, is_password: bool) -> Vec<Node> {
     }
 }
 
-/// Rows of a list often have no name, but hold a text. Every element without a name that can be pressed, or that has a value such
-/// as "selected", takes the first text in it. What only holds others is of no use if it still has none then.
+fn is_row(role: &str) -> bool {
+    ["list item", "row", "tree item"].contains(&role)
+}
+
+/// An element that still looks for a name.
+struct Nameless {
+    place: Vec<usize>,
+    at: usize,
+    /// The first text in it, which something else in it is called after.
+    taken: Option<Called>,
+}
+
+impl Nameless {
+    /// Nothing more is in it.
+    fn close(self, named: &mut [(Vec<usize>, Found)]) {
+        if let Some(taken) = self.taken {
+            call(&mut named[self.at].1, taken);
+        }
+    }
+}
+
+fn call(one: &mut Found, after: Called) {
+    one.name = after.text.clone();
+    one.reach.called = Some(after);
+}
+
+/// Rows of a list often have no name, but hold a text. Every row without a name, and every other element without one that can be
+/// pressed or that has a value such as "selected", takes the first text in it that nothing nearer takes. What only holds others is
+/// of no use if it still has none then.
 fn named(all: Vec<(Vec<usize>, Found)>) -> Vec<Found> {
-    let mut named: Vec<Found> = Vec::new();
-    // The place of the last one that still looks for a name.
-    let mut nameless: Option<(Vec<usize>, usize)> = None;
+    let mut named: Vec<(Vec<usize>, Found)> = Vec::new();
+    // Each one is in the one before it.
+    let mut nameless: Vec<Nameless> = Vec::new();
     for (place, found) in all {
-        if let Some((around, at)) = &nameless {
-            if !place.starts_with(around) {
-                nameless = None;
-            } else if found.role == "text" && !found.press && !found.name.is_empty() {
-                let one = &mut named[*at];
-                one.reach.called = Some(Called {
-                    node: found.reach.node,
-                    by: By::Text,
-                    text: found.name.clone(),
-                });
-                one.name = found.name;
-                nameless = None;
+        while let Some(last) = nameless.pop_if(|last| !place.starts_with(&last.place)) {
+            last.close(&mut named);
+        }
+        // Chromium puts a text into a group of its own, which stays in the list.
+        let is_text = found.role == "text";
+        let shows = is_text || found.role == "group" && found.reach.called.is_some();
+        if shows
+            && !found.press
+            && !found.name.is_empty()
+            && let Some(nearest) = nameless.pop()
+        {
+            let after = Called {
+                node: found.reach.node.clone(),
+                by: By::Text,
+                text: found.name.clone(),
+            };
+            for around in &mut nameless {
+                around.taken.get_or_insert_with(|| after.clone());
+            }
+            call(&mut named[nearest.at].1, after);
+            if is_text {
                 continue;
             }
         }
         let is_field = found.set_text || found.secret || found.role == "text field";
-        if found.name.is_empty() && (found.press || found.value.is_some()) && !is_field {
-            nameless = Some((place, named.len()));
+        let wants = found.press || found.value.is_some() || is_row(found.role);
+        if found.name.is_empty() && wants && !is_field {
+            nameless.push(Nameless {
+                place: place.clone(),
+                at: named.len(),
+                taken: None,
+            });
         }
-        named.push(found);
+        named.push((place, found));
     }
+    while let Some(last) = nameless.pop() {
+        last.close(&mut named);
+    }
+    in_rows(&mut named);
+    let mut named: Vec<Found> = named.into_iter().map(|(_, found)| found).collect();
     for one in &mut named {
         one.press &= !(one.name.is_empty() && meaning::holds(one.role));
     }
     named
+}
+
+/// Notes for each element which row it is in.
+fn in_rows(all: &mut [(Vec<usize>, Found)]) {
+    let mut rows: Vec<(Vec<usize>, Called)> = Vec::new();
+    for (place, found) in all {
+        while rows.pop_if(|(row, _)| !place.starts_with(row)).is_some() {}
+        found.reach.row = rows.last().map(|(_, row)| row.clone());
+        if is_row(found.role) && !found.name.is_empty() {
+            let own = || Called {
+                node: found.reach.node.clone(),
+                by: By::Text,
+                text: found.name.clone(),
+            };
+            let called = found.reach.called.clone().unwrap_or_else(own);
+            rows.push((place.clone(), called));
+        }
+    }
 }
 
 /// What an element tells of itself beside its name.
@@ -282,7 +350,7 @@ pub(super) async fn description(bus: &Bus, node: &Node) -> Result<String, Error>
 /// What an element that only shows a text shows.
 pub(super) async fn shown_text(bus: &Bus, node: &Node) -> Result<String, Error> {
     let name = bus.name(node).await?;
-    if name.is_empty() {
+    if meaning::plain(&name).is_empty() {
         Ok(meaning::plain(&content(bus, node).await?))
     } else {
         Ok(cut(&name))

@@ -116,9 +116,11 @@ pub(super) fn is_hidden(text: &str) -> bool {
         .is_some_and(|first| hides(first) && all.all(|one| one == first))
 }
 
-/// The program's text without the signs that stand for the elements in it.
+/// The program's text without the signs that stand for the elements in it, and without the point before an entry of a list.
 pub(super) fn plain(text: &str) -> String {
-    text.replace('\u{fffc}', " ").trim().into()
+    let text = text.replace('\u{fffc}', " ");
+    let point = |sign: char| sign.is_whitespace() || ['•', '◦', '▪'].contains(&sign);
+    text.trim_start_matches(point).trim_end().into()
 }
 
 /// The same words as on Windows and macOS.

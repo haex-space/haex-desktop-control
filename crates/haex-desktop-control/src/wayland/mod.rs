@@ -33,7 +33,7 @@ use stream::{Feed, Streams};
 use watch::Watch;
 
 /// How long the programs may take to hear that nobody listens to them any more.
-const RESTING: Duration = Duration::from_millis(300);
+const RESTING: Duration = Duration::from_millis(1500);
 /// How long the first picture of a screen may take.
 const FIRST_PICTURE: Duration = Duration::from_secs(5);
 

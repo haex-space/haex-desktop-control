@@ -43,7 +43,8 @@ async fn password(session: &Session, window: WindowId) -> Done {
     let (now, _) = list(session, window).await?;
     let field = one(&now, "password field", "Secret")?;
     let told = format!("{now:?}");
-    if !field.secret || field.value.is_some() || told.contains(SECRET) || told.contains('•') {
+    if !field.secret || field.value.is_some() || told.contains(SECRET) || told.contains(['●', '•'])
+    {
         return Err(format!("the password is told: {}", shown(&now)).into());
     }
     Ok("not told".into())
@@ -52,7 +53,7 @@ async fn password(session: &Session, window: WindowId) -> Done {
 async fn choice(session: &Session, window: WindowId) -> Done {
     let (all, _) = list(session, window).await?;
     press(session, one(&all, "button", "Colour")?.id).await?;
-    let all = list_with(session, window, "text", "Green").await?;
+    let all = list_with(session, window, "list item", "Green").await?;
     // GTK would mark it, but not take it.
     if all
         .iter()

@@ -19,6 +19,7 @@ fn found(role: &'static str, name: &str, press: bool) -> Found {
             role: 0,
             way: None,
             called: None,
+            row: None,
             window: Node::desktop(),
         },
     }
@@ -96,4 +97,41 @@ fn what_holds_others_can_be_pressed_only_with_a_name() {
     let pressed: Vec<_> = named(all).into_iter().filter(|one| one.press).collect();
     assert_eq!(pressed.len(), 1);
     assert_eq!(pressed[0].name, "Card");
+}
+
+#[test]
+fn a_row_is_called_after_the_label_beside_its_check_box() {
+    let mut check = found("check box", "", true);
+    check.value = Some("off".into());
+    let all = vec![
+        (vec![0], found("list item", "", true)),
+        (vec![0, 0], check),
+        (vec![0, 1], found("text", "Label", false)),
+        // Here the text belongs to the button first, and the row has no other.
+        (vec![1], found("list item", "", false)),
+        (vec![1, 0], found("button", "", true)),
+        (vec![1, 0, 0], found("text", "Open", false)),
+    ];
+    let expected = [
+        "list item Label",
+        "check box ",
+        "list item Open",
+        "button Open",
+    ];
+    assert_eq!(names(all), expected);
+}
+
+#[test]
+fn a_button_knows_the_row_it_is_in() {
+    let all = vec![
+        (vec![0], found("row", "", false)),
+        (vec![0, 0], found("text", "First", false)),
+        (vec![0, 1], found("button", "Delete", true)),
+        (vec![1], found("row", "Second", false)),
+        (vec![1, 0], found("button", "Delete", true)),
+        (vec![2], found("button", "Close", true)),
+    ];
+    let rows = named(all).into_iter().filter(|one| one.press);
+    let rows: Vec<_> = rows.map(|one| one.reach.row.map(|row| row.text)).collect();
+    assert_eq!(rows, [Some("First".into()), Some("Second".into()), None]);
 }
