@@ -9,7 +9,6 @@
       "crates/haex-desktop-control/src/series.rs": 594,
       "crates/haex-desktop-control/src/series_tests.rs": 712,
       "crates/haex-desktop-control/src/stand_in.rs": 623,
-      "crates/haex-desktop-control/src/wayland/direct.rs": 511,
       "crates/haex-desktop-control/src/windows/sys.rs": 705,
       "crates/haex-desktop-control/src/windows/sys/elements.rs": 777
     },

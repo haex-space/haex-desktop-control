@@ -5,15 +5,17 @@
 
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use reis::PendingRequestResult;
 use reis::ei;
-use reis::event::{Device, DeviceCapability, EiEvent, EiEventConverter, Region};
+use reis::event::{Device, DeviceCapability, EiEvent, EiEventConverter};
 use reis::tokio::{EiEventStream, ei_handshake};
 use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::oneshot;
+
+mod screens;
 
 use super::keys::{KeyTable, With, read_keys};
 use super::strokes::Strokes;
@@ -97,6 +99,9 @@ pub(super) struct Direct {
     down: Vec<Down>,
     /// The system takes a text as it is. GNOME does not: there it goes by the keys that write it.
     takes_text: bool,
+    kept: Vec<screens::Kept>,
+    /// Since when one of the kept screens is missing.
+    missing: Option<Instant>,
 }
 
 impl Direct {
@@ -116,6 +121,8 @@ impl Direct {
             started: 0,
             down: Vec::new(),
             takes_text: false,
+            kept: Vec::new(),
+            missing: None,
         };
         let ready = async {
             loop {
@@ -218,7 +225,7 @@ impl Direct {
                 _ => {}
             }
         }
-        Ok(())
+        self.compare()
     }
 
     fn add(&mut self, device: Device) {
@@ -441,34 +448,6 @@ impl Direct {
                 Ok(Some(known.device.clone()))
             }
         }
-    }
-
-    /// The part of a device that stands for the screen, by its name if the system gives one. There can be one device for
-    /// all screens or one for each.
-    fn place(&self, to: &Place) -> Result<(&Known, ei::PointerAbsolute, &Region), Error> {
-        self.find::<ei::PointerAbsolute>()?;
-        let all: Vec<_> = self
-            .ready::<ei::PointerAbsolute>()
-            .flat_map(|(known, pointer)| {
-                let regions = known.device.regions().iter();
-                regions.map(move |region| (known, pointer.clone(), region))
-            })
-            .collect();
-        let named = |region: &Region| to.name.is_some() && region.mapping_id == to.name;
-        let placed =
-            |region: &Region| to.position == Some((region.x.cast_signed(), region.y.cast_signed()));
-        let first = |fits: &dyn Fn(&Region) -> bool| all.iter().find(|(_, _, one)| fits(one));
-        let only = all.first().filter(|_| all.len() == 1 && to.only);
-        let found = first(&named).or_else(|| first(&placed)).or(only);
-        found.cloned().ok_or_else(|| {
-            Error::system("the system does not say where the screen is for the pointer")
-        })
-    }
-
-    /// How large the screen is for the pointer, which is less than its pixels when it is scaled.
-    pub(super) fn size_of(&self, screen: &Place) -> Option<(u32, u32)> {
-        let (_, _, region) = self.place(screen).ok()?;
-        Some((region.width, region.height))
     }
 
     fn hold(&mut self, what: What, device: &Device, code: u32) {

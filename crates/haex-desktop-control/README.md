@@ -8,8 +8,11 @@ such as buttons and fields, can be listed and operated on Windows and macOS only
 
 - **Linux** was tried on COSMIC 1.12 and GNOME 51. It needs a portal that opens the direct way for input (`ConnectToEIS`) and
   tells where the pointer is, and `login1`, which tells when the screen is locked.
-  - It was tried with one and two screens, scaled from 100 to 200 %, in virtual machines. Turned screens, and screens that come
-    or go during a session, were not tried.
+  - It was tried with one and two screens, scaled from 100 to 200 % and turned, in virtual machines. Mirrored screens were not
+    tried.
+  - The sharing ends when a shared screen gets another size or scale, is turned, or stays away for a second. On GNOME it also ends
+    when one gets another place among the others. Then ask for a new access. This is noticed only where the access includes the
+    pointer.
   - On GNOME the pointer goes to another screen by way of the middle of both, because the desktop stops it at the end of its panel.
   - In GNOME's dialog the user has to switch on "Allow Remote Interaction". Otherwise the access has pictures only, and `abilities`
     says so.
