@@ -6,13 +6,13 @@ approvals: those are the business of the program that uses it.
 **State**: the rules, a stand-in for tests, Linux with Wayland, Windows and, as a trial, macOS. The elements of windows,
 such as buttons and fields, can be listed and operated too, on Linux with limits (see below). On every other system `system()` answers `Unsupported`.
 
-- **Linux** was tried on COSMIC 1.12 and GNOME 51. It needs a portal that opens the direct way for input (`ConnectToEIS`) and
-  tells where the pointer is, and `login1`, which tells when the screen is locked.
+- **Linux** was tried on COSMIC 1.12, GNOME 51 and KDE Plasma 6.8. It needs a portal that opens the direct way for input
+  (`ConnectToEIS`) and tells where the pointer is, and `login1`, which tells when the screen is locked.
   - It was tried with one and two screens, scaled from 100 to 200 % and turned, in virtual machines. Mirrored screens were not
     tried.
   - The sharing ends when a shared screen gets another size or scale, is turned, or stays away for a second. On GNOME it also ends
     when one gets another place among the others. Then ask for a new access. This is noticed only where the access includes the
-    pointer.
+    pointer. On KDE the sharing goes on after a half turn, and what is clicked is still right.
   - On GNOME the pointer goes to another screen by way of the middle of both, because the desktop stops it at the end of its panel.
   - In GNOME's dialog the user has to switch on "Allow Remote Interaction". Otherwise the access has pictures only, and `abilities`
     says so.
@@ -20,14 +20,20 @@ such as buttons and fields, can be listed and operated too, on Linux with limits
     with a character that has none, such as an emoji, is refused before its first step. All texts of a series
     are checked with the layout before it: to type in another one, switch to it in a series of its own. While an input method is
     on, such as one for Chinese, every text is refused, because the method would make another one of the keys.
-  - Elements need `at-spi2-core`, which both desktops bring along. They were tried with programs made with GTK 4 and Qt, with
-    Firefox and with Chromium. COSMIC's own programs list none: they wait for a screen reader. Chromium, and programs made with
-    Electron, list theirs only if they were started while a program such as this library was asking for elements.
+  - Elements need `at-spi2-core`, which all three desktops bring along. They were tried with programs made with GTK 4 and Qt, with
+    Firefox and with Chromium. The programs of GNOME and KDE list theirs. COSMIC's own list none: they wait for a screen reader.
+    Chromium, and programs made with Electron, list theirs only if they were started while a program such as this library was
+    asking for elements.
   - Wayland tells no program where an element is, so `position` is always empty, and lets none bring a window to the front. The
     elements of a window behind others can be operated all the same, but to press a field there fails, because what is typed
     would go to the window in front.
   - The list holds the windows of all programs, also of those on a screen that the user did not share. Without pointer and keyboard
     allowed, elements can be listed, but not operated.
+  - KDE shows a larger pointer when it is shaken, and does not tell where it is as long as that lasts. The shaking counts as the
+    user's movement when it begins, but what the user moves after that is not noticed. A step that takes the pointer elsewhere
+    fails then and presses nothing. A click where the pointer was told last, and what is typed, still go out.
+  - KDE lights up a corner of the screen when the pointer comes near it. That changes the picture, so a click there may need a new
+    look.
 - **Windows** was tried on Windows 11 with one screen. It asks the user nothing: any program may do this there, so the program that
   uses this library has to ask.
 - **macOS** has to be 14 or newer. It ran only on the virtual Macs of GitHub so far, never on a real one with a person at it. The user has to allow the program

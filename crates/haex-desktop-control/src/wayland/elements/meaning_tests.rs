@@ -44,12 +44,15 @@ fn a_switch_says_whether_it_is_on() {
 
 #[test]
 fn only_what_a_click_does_is_a_press() {
+    const BUTTON: u32 = 43;
     let click = |actions: &[&str], role| click(&names(actions), role);
-    assert_eq!(click(&["Toggle", "Press", "Set Focus"], "button"), Some(1));
-    assert_eq!(click(&["Show Menu", "Press"], "button"), Some(1));
-    assert_eq!(click(&["Show Menu"], "menu item"), Some(0));
-    assert_eq!(click(&["Show Menu"], "list item"), None);
-    assert_eq!(click(&["jump"], "link"), Some(0));
+    assert_eq!(click(&["Toggle", "Press", "Set Focus"], BUTTON), Some(1));
+    assert_eq!(click(&["Show Menu", "Press"], BUTTON), Some(1));
+    assert_eq!(click(&["Show Menu"], 35), Some(0));
+    assert_eq!(click(&["Show Menu", "Set Focus"], MENU_BUTTON), Some(0));
+    assert_eq!(click(&["Show Menu"], BUTTON), None);
+    assert_eq!(click(&["Show Menu"], 32), None);
+    assert_eq!(click(&["jump"], 88), Some(0));
     // The first would show a password, the others do something else than the element is for.
     let others = [
         "peek",
@@ -61,16 +64,17 @@ fn only_what_a_click_does_is_a_press() {
         "",
     ];
     for other in others {
-        assert_eq!(click(&[other], "button"), None, "{other}");
+        assert_eq!(click(&[other], BUTTON), None, "{other}");
     }
-    assert_eq!(click(&[], "button"), None);
+    assert_eq!(click(&[], BUTTON), None);
 }
 
 #[test]
 fn what_everything_offers_counts_only_where_something_can_be_done() {
     let actions = names(&["doDefault", "showContextMenu"]);
-    assert_eq!(click(&actions, "tab"), Some(0));
-    for role in ["group", "document", "text"] {
+    assert_eq!(click(&actions, 37), Some(0));
+    let (group, document, text) = (39, 82, 116);
+    for role in [group, document, text] {
         assert_eq!(click(&actions, role), None, "{role}");
     }
 }
