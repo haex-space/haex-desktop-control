@@ -4,8 +4,7 @@ use haex_desktop_control::{Button, Picture, Point, Session, Step};
 use winit::event_loop::EventLoopProxy;
 
 use super::{
-    Failure, HALF, MARKS, Order, Shared, act, click, clicks, find, lock, marks, others, pause,
-    picture,
+    Failure, HALF, MARKS, Order, Shared, act, click, clicks, lock, marks, others, pause, picture,
 };
 
 /// The window visits every monitor. Those may differ in size and scale.
@@ -123,6 +122,28 @@ async fn there_and_back(
     }
     println!("there and back: {right} of {rounds} clicks on the mark");
     Ok(())
+}
+
+/// The middle of the mark with this colour.
+fn find(picture: &Picture, colour: u32) -> Option<Point> {
+    let [_, red, green, blue] = colour.to_be_bytes();
+    let hits = picture.rgba.chunks(4).enumerate().filter(|(_, pixel)| {
+        let wanted = [red, green, blue];
+        pixel
+            .iter()
+            .zip(wanted)
+            .all(|(is, wanted)| is.abs_diff(wanted) < 12)
+    });
+    let (mut count, mut x, mut y) = (0u64, 0u64, 0u64);
+    for (index, _) in hits {
+        count += 1;
+        x += index as u64 % u64::from(picture.width);
+        y += index as u64 / u64::from(picture.width);
+    }
+    (count > 300).then(|| Point {
+        x: (x / count) as u32,
+        y: (y / count) as u32,
+    })
 }
 
 /// The screen that shows the window, its picture and the marks in it.

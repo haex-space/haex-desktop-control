@@ -16,7 +16,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 mod instructions;
 mod monitors;
 
-use instructions::{BLUE, GREEN, GREY};
+use instructions::{BLUE, BROWN, GREEN, GREY};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -283,7 +283,7 @@ pub fn main() -> Result<(), Failure> {
     });
     let mut app = App {
         seen,
-        colour: GREY,
+        colour: BROWN,
         window: None,
         begin: Some(begin),
     };
@@ -319,28 +319,6 @@ async fn picture(session: &Session, screen: usize) -> Result<Picture, Failure> {
     }
 }
 
-/// The middle of the mark with this colour.
-fn find(picture: &Picture, colour: u32) -> Option<Point> {
-    let [_, red, green, blue] = colour.to_be_bytes();
-    let hits = picture.rgba.chunks(4).enumerate().filter(|(_, pixel)| {
-        let wanted = [red, green, blue];
-        pixel
-            .iter()
-            .zip(wanted)
-            .all(|(is, wanted)| is.abs_diff(wanted) < 12)
-    });
-    let (mut count, mut x, mut y) = (0u64, 0u64, 0u64);
-    for (index, _) in hits {
-        count += 1;
-        x += index as u64 % u64::from(picture.width);
-        y += index as u64 / u64::from(picture.width);
-    }
-    (count > 300).then(|| Point {
-        x: (x / count) as u32,
-        y: (y / count) as u32,
-    })
-}
-
 fn click(at: Point, button: Button, count: u8) -> Step {
     Step::Click { at, button, count }
 }
@@ -366,6 +344,9 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
     println!("abilities: {:?}", backend.abilities().await);
     let access = backend.access(AccessOptions::default()).await?;
     println!("restore token: {}", access.restore_token().is_some());
+    window
+        .send_event(Order::Colour(GREY))
+        .map_err(|_| "no window")?;
     // The window gets the focus back from the system's dialog, and the user lets go of the mouse.
     pause(3000).await;
     let session = Session::start(access, SessionOptions::default()).await?;
