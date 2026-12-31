@@ -10,6 +10,8 @@
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 #[path = "device_check/check.rs"]
 mod check;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+mod virtual_machine;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
