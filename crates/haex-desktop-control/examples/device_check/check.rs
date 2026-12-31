@@ -13,13 +13,13 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy, OwnedDisplay
 use winit::keyboard::{Key as WindowKey, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+mod instructions;
 mod monitors;
+
+use instructions::{BLUE, BROWN, GREEN, GREY};
 
 type Failure = Box<dyn std::error::Error>;
 
-const GREY: u32 = 0x1e_1e_24;
-const GREEN: u32 = 0x10_60_30;
-const BLUE: u32 = 0x10_30_80;
 const MARKS: [u32; 5] = [0xff_00_ff, 0x00_ff_ff, 0xff_80_00, 0x00_ff_00, 0x40_00_ff];
 /// Half the side of a mark.
 const HALF: u32 = 20;
@@ -144,7 +144,7 @@ impl App {
         lock(&self.seen).size = (size.width, size.height);
         surface.resize(width, height)?;
         let mut buffer = surface.buffer_mut()?;
-        buffer.fill(self.colour);
+        instructions::draw(&mut buffer, size.width as usize, self.colour);
         for ((x, y), colour) in marks((size.width, size.height)).into_iter().zip(MARKS) {
             for row in y - HALF..y + HALF {
                 let start = (row * size.width + x - HALF) as usize;
@@ -283,7 +283,7 @@ pub fn main() -> Result<(), Failure> {
     });
     let mut app = App {
         seen,
-        colour: GREY,
+        colour: BROWN,
         window: None,
         begin: Some(begin),
     };
@@ -319,28 +319,6 @@ async fn picture(session: &Session, screen: usize) -> Result<Picture, Failure> {
     }
 }
 
-/// The middle of the mark with this colour.
-fn find(picture: &Picture, colour: u32) -> Option<Point> {
-    let [_, red, green, blue] = colour.to_be_bytes();
-    let hits = picture.rgba.chunks(4).enumerate().filter(|(_, pixel)| {
-        let wanted = [red, green, blue];
-        pixel
-            .iter()
-            .zip(wanted)
-            .all(|(is, wanted)| is.abs_diff(wanted) < 12)
-    });
-    let (mut count, mut x, mut y) = (0u64, 0u64, 0u64);
-    for (index, _) in hits {
-        count += 1;
-        x += index as u64 % u64::from(picture.width);
-        y += index as u64 / u64::from(picture.width);
-    }
-    (count > 300).then(|| Point {
-        x: (x / count) as u32,
-        y: (y / count) as u32,
-    })
-}
-
 fn click(at: Point, button: Button, count: u8) -> Step {
     Step::Click { at, button, count }
 }
@@ -366,10 +344,13 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
     println!("abilities: {:?}", backend.abilities().await);
     let access = backend.access(AccessOptions::default()).await?;
     println!("restore token: {}", access.restore_token().is_some());
+    window
+        .send_event(Order::Colour(GREY))
+        .map_err(|_| "no window")?;
+    // The window gets the focus back from the system's dialog, and the user lets go of the mouse.
+    pause(3000).await;
     let session = Session::start(access, SessionOptions::default()).await?;
     println!("screens: {:?}", session.screens());
-    // The window gets the focus back from the system's dialog.
-    pause(700).await;
     lock(seen).guard(&session);
 
     let (screen, first, points) = monitors::shown(&session)
