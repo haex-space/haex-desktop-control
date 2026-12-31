@@ -35,7 +35,11 @@ pub struct AccessOptions {
     /// for input is opened: pointer, keyboard and starting programs are refused. On Linux the system's dialog then asks for
     /// the screen alone. A token from such an access holds for such an access only.
     ///
-    /// Windows asks for nothing either way, and macOS still wants both of its permissions.
+    /// Windows asks for nothing either way, and macOS still wants both of its permissions; there the access itself refuses
+    /// input.
+    ///
+    /// The user's own movement of the pointer pauses such a session as any other: then nothing is seen until the program
+    /// lets it go on.
     pub screen_only: bool,
 }
 

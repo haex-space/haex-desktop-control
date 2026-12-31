@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::allowed;
 use crate::backend::{Reports, Screen};
 use crate::caller::{self, Caller, Gone};
 use crate::control::{Control, SessionState};
@@ -160,6 +161,9 @@ impl Session {
     /// Steps with a position need the picture the position was read from, and it must be the last one. Dropping the future
     /// ends the series and releases what it holds.
     pub async fn run(&self, steps: &[Step], picture: Option<PictureId>) -> Report {
+        if let Some(report) = allowed::refused(steps, self.abilities) {
+            return report;
+        }
         let (caller, waiting) = caller::call();
         let sent = self
             .commands

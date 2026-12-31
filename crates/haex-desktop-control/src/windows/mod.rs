@@ -44,7 +44,7 @@ impl Backend for Windows {
         }
     }
 
-    async fn access(&self, _options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
+    async fn access(&self, options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
         if !sys::has_desktop() {
             return Err(Error::Unsupported {
                 reason: "this program does not run on a user's desktop".into(),
@@ -52,12 +52,15 @@ impl Backend for Windows {
         }
         let monitors = sys::monitors()?;
         let watcher = Arc::new(Watcher::start()?);
-        Ok(Box::new(Access {
-            elements: Elements::start(watcher.clone())?,
-            watcher,
-            monitors,
-            down: Vec::new(),
-        }))
+        Ok(crate::view_only::as_asked(
+            Box::new(Access {
+                elements: Elements::start(watcher.clone())?,
+                watcher,
+                monitors,
+                down: Vec::new(),
+            }),
+            &options,
+        ))
     }
 }
 

@@ -45,7 +45,7 @@ impl Backend for Macos {
         }
     }
 
-    async fn access(&self, _options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
+    async fn access(&self, options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
         if !sys::has_desktop() {
             return Err(Error::Unsupported {
                 reason: "this program does not run on a user's desktop".into(),
@@ -74,16 +74,19 @@ impl Backend for Macos {
                 });
             }
         }
-        Ok(Box::new(Access {
-            monitors: sys::monitors()?,
-            watcher: Watcher::start()?,
-            elements: Elements::start()?,
-            keys: Vec::new(),
-            buttons: Vec::new(),
-            found: None,
-            aimed: None,
-            clicked: None,
-        }))
+        Ok(crate::view_only::as_asked(
+            Box::new(Access {
+                monitors: sys::monitors()?,
+                watcher: Watcher::start()?,
+                elements: Elements::start()?,
+                keys: Vec::new(),
+                buttons: Vec::new(),
+                found: None,
+                aimed: None,
+                clicked: None,
+            }),
+            &options,
+        ))
     }
 }
 

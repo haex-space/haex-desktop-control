@@ -144,17 +144,20 @@ pub(super) async fn abilities() -> Result<Devices, Error> {
 
 async fn offered() -> Result<Devices, Error> {
     let connection = zbus::Connection::session().await.map_err(Error::system)?;
-    let desktop = RemoteDesktop::with_connection(connection.clone())
-        .await
-        .map_err(refusal)?;
-    let cast = Screencast::with_connection(connection)
+    let cast = Screencast::with_connection(connection.clone())
         .await
         .map_err(refusal)?;
     tells_the_pointer(&cast).await?;
-    takes_direct_input(&desktop)?;
     drop(lock_reports().await?);
-    let devices = desktop.available_device_types().await.map_err(refusal)?;
-    Ok(allowed_devices(devices))
+    // Seeing needs no remote control: without it the screen can still be asked for, only nothing can be operated.
+    let Ok(desktop) = RemoteDesktop::with_connection(connection).await else {
+        return Ok(Devices::default());
+    };
+    if takes_direct_input(&desktop).is_err() {
+        return Ok(Devices::default());
+    }
+    let devices = desktop.available_device_types().await;
+    Ok(devices.map_or_else(|_| Devices::default(), allowed_devices))
 }
 
 fn on_own_thread<F: Future<Output = ()>>(
