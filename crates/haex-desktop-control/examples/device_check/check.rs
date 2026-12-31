@@ -13,13 +13,13 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy, OwnedDisplay
 use winit::keyboard::{Key as WindowKey, ModifiersState, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+mod instructions;
 mod monitors;
+
+use instructions::{BLUE, GREEN, GREY};
 
 type Failure = Box<dyn std::error::Error>;
 
-const GREY: u32 = 0x1e_1e_24;
-const GREEN: u32 = 0x10_60_30;
-const BLUE: u32 = 0x10_30_80;
 const MARKS: [u32; 5] = [0xff_00_ff, 0x00_ff_ff, 0xff_80_00, 0x00_ff_00, 0x40_00_ff];
 /// Half the side of a mark.
 const HALF: u32 = 20;
@@ -144,7 +144,7 @@ impl App {
         lock(&self.seen).size = (size.width, size.height);
         surface.resize(width, height)?;
         let mut buffer = surface.buffer_mut()?;
-        buffer.fill(self.colour);
+        instructions::draw(&mut buffer, size.width as usize, self.colour);
         for ((x, y), colour) in marks((size.width, size.height)).into_iter().zip(MARKS) {
             for row in y - HALF..y + HALF {
                 let start = (row * size.width + x - HALF) as usize;
@@ -366,10 +366,10 @@ async fn check(seen: &Shared, window: &EventLoopProxy<Order>, stress: bool) -> R
     println!("abilities: {:?}", backend.abilities().await);
     let access = backend.access(AccessOptions::default()).await?;
     println!("restore token: {}", access.restore_token().is_some());
+    // The window gets the focus back from the system's dialog, and the user lets go of the mouse.
+    pause(3000).await;
     let session = Session::start(access, SessionOptions::default()).await?;
     println!("screens: {:?}", session.screens());
-    // The window gets the focus back from the system's dialog.
-    pause(700).await;
     lock(seen).guard(&session);
 
     let (screen, first, points) = monitors::shown(&session)

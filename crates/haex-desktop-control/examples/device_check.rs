@@ -1,10 +1,11 @@
 //! Checks this device with a fullscreen window of its own, and operates nothing else. No picture is stored.
 //!
-//! `cargo run --release --example device_check`, about a minute, on Linux after the system's dialog. The window tells by its
-//! colour what it wants: grey, hands off; green, move the mouse once; blue, move the mouse against the agent. Escape ends it.
+//! `cargo run --release --example device_check`, about a minute, on Linux after the system's dialog. The window tells in
+//! words and by its colour what it wants: grey, hands off; green, move the mouse once; blue, move the mouse against the agent.
+//! Escape ends it.
 //!
 //! With `--stress-in-a-virtual-machine` it also types much and stops often. `vm/cosmic.nix`,
-//! `vm/gnome.nix` and `vm/windows/machine.sh` make such machines.
+//! `vm/gnome.nix`, `vm/kde.nix` and `vm/windows/machine.sh` make such machines.
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 #[path = "device_check/check.rs"]
