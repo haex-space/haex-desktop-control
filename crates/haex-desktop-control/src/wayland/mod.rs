@@ -9,6 +9,7 @@ mod portal;
 mod stream;
 mod strokes;
 mod turned;
+mod viewing;
 mod watch;
 
 use std::sync::Arc;
@@ -50,6 +51,7 @@ impl Backend for Wayland {
 
     async fn access(&self, options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
         let watch = Arc::new(Watch::default());
+        let screen_only = options.screen_only;
         let (portal, shared) = Portal::open(options, watch.clone()).await?;
         let nodes = shared
             .screens
@@ -74,6 +76,7 @@ impl Backend for Wayland {
             screens: shared.screens,
             devices: shared.devices,
             restore_token: shared.restore_token,
+            screen_only,
             watch,
             barriers: programs::desktops().iter().any(|name| name == "GNOME"),
             pressed: 0,
@@ -137,6 +140,8 @@ struct Access {
     screens: Vec<Shared>,
     devices: Devices,
     restore_token: Option<String>,
+    /// Only seeing was asked for.
+    screen_only: bool,
     watch: Arc<Watch>,
     /// The desktop stops a pointer that goes past the end of its panel to the next screen, wherever that way leads.
     barriers: bool,
@@ -204,7 +209,9 @@ impl Access {
 #[async_trait]
 impl Screen for Access {
     fn abilities(&self) -> Abilities {
-        abilities(self.devices, self.elements.is_some())
+        let mut abilities = abilities(self.devices, self.elements.is_some());
+        abilities.open_program &= !self.screen_only;
+        abilities
     }
 
     fn screens(&self) -> Vec<ScreenInfo> {
@@ -312,6 +319,11 @@ impl Screen for Access {
     }
 
     async fn open_program(&mut self, name: &str, may_start: MayAct) -> Result<(), Error> {
+        if self.screen_only {
+            return Err(Error::Unsupported {
+                reason: "only seeing the screen was asked for".into(),
+            });
+        }
         programs::open(name, may_start).await
     }
 }
