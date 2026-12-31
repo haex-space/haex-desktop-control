@@ -161,7 +161,7 @@ impl Session {
     /// Steps with a position need the picture the position was read from, and it must be the last one. Dropping the future
     /// ends the series and releases what it holds.
     pub async fn run(&self, steps: &[Step], picture: Option<PictureId>) -> Report {
-        if let Some(report) = allowed::refused(steps, self.abilities) {
+        if let Some(report) = allowed::refused(steps, self.abilities, self.state()) {
             return report;
         }
         let (caller, waiting) = caller::call();

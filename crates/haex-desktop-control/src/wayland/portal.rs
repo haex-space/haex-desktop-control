@@ -144,20 +144,17 @@ pub(super) async fn abilities() -> Result<Devices, Error> {
 
 async fn offered() -> Result<Devices, Error> {
     let connection = zbus::Connection::session().await.map_err(Error::system)?;
-    let cast = Screencast::with_connection(connection.clone())
+    let desktop = RemoteDesktop::with_connection(connection.clone())
+        .await
+        .map_err(refusal)?;
+    let cast = Screencast::with_connection(connection)
         .await
         .map_err(refusal)?;
     tells_the_pointer(&cast).await?;
+    takes_direct_input(&desktop)?;
     drop(lock_reports().await?);
-    // Seeing needs no remote control: without it the screen can still be asked for, only nothing can be operated.
-    let Ok(desktop) = RemoteDesktop::with_connection(connection).await else {
-        return Ok(Devices::default());
-    };
-    if takes_direct_input(&desktop).is_err() {
-        return Ok(Devices::default());
-    }
-    let devices = desktop.available_device_types().await;
-    Ok(devices.map_or_else(|_| Devices::default(), allowed_devices))
+    let devices = desktop.available_device_types().await.map_err(refusal)?;
+    Ok(allowed_devices(devices))
 }
 
 fn on_own_thread<F: Future<Output = ()>>(
@@ -209,7 +206,7 @@ pub(super) fn refusal(error: ashpd::Error) -> Error {
     match error {
         ashpd::Error::Response(ResponseError::Cancelled) => Error::Refused,
         ashpd::Error::PortalNotFound(_) => Error::Unsupported {
-            reason: "this desktop has no portal for remote control".into(),
+            reason: "this desktop has no portal to see or operate the screen".into(),
         },
         error => Error::system(error),
     }

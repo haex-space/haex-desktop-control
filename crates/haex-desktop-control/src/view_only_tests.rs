@@ -43,4 +43,9 @@ async fn a_look_only_access_refuses_every_step_and_stays_usable() {
     assert!(screen.inputs().is_empty());
     let look = session.look(Look::default()).await;
     assert!(look.is_ok(), "the session goes on: {look:?}");
+
+    session.pause();
+    let report = session.run(&[Step::Type { text: "x".into() }], None).await;
+    let code = report.failed.map(|failed| failed.error.code());
+    assert_eq!(code, Some("paused"));
 }
