@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
-use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
-use ashpd::desktop::{PersistMode, ResponseError, Session};
+use ashpd::desktop::screencast::{
+    CursorMode, Screencast, SelectSourcesOptions, SourceType, Stream as SharedStream,
+};
+use ashpd::desktop::{PersistMode, ResponseError, Session, SessionPortal};
 use ashpd::zbus;
 use futures_util::stream::{BoxStream, select};
 use futures_util::{FutureExt, Stream, StreamExt};
@@ -16,6 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::direct::{Direct, Input};
 use super::method::Method;
+use super::viewing;
 use super::watch::Watch;
 use super::{Devices, Place, Shared};
 use crate::error::Error;
@@ -33,12 +36,12 @@ pub(super) struct Allowed {
     pub(super) restore_token: Option<String>,
 }
 
-struct Order {
+pub(super) struct Order {
     /// None only asks to be told when its turn has come.
-    input: Option<Input>,
+    pub(super) input: Option<Input>,
     /// Where a movement goes, in the pixels of its screen.
     to: Option<Position>,
-    taken: oneshot::Sender<Result<(), Error>>,
+    pub(super) taken: oneshot::Sender<Result<(), Error>>,
 }
 
 /// Dropping it closes the portal's session, even while a call hangs.
@@ -57,6 +60,9 @@ impl Portal {
         let (answer, answered) = oneshot::channel();
         on_own_thread(move || async move {
             let mut answer: oneshot::Sender<Result<Allowed, Error>> = answer;
+            if options.screen_only {
+                return viewing::run(options, watch, received, gone, answer).await;
+            }
             let opened = tokio::select! {
                 opened = Desk::open(options) => opened,
                 // Whoever asked gave up. The dialog goes with the connection.
@@ -170,7 +176,7 @@ fn on_own_thread<F: Future<Output = ()>>(
 }
 
 /// Without it no click could be confirmed and the user's own movement would go unnoticed.
-async fn tells_the_pointer(cast: &Screencast) -> Result<(), Error> {
+pub(super) async fn tells_the_pointer(cast: &Screencast) -> Result<(), Error> {
     let modes = cast.available_cursor_modes().await.map_err(refusal)?;
     if modes.contains(CursorMode::METADATA) {
         return Ok(());
@@ -196,11 +202,11 @@ fn allowed_devices(devices: DeviceType) -> Devices {
     }
 }
 
-fn refusal(error: ashpd::Error) -> Error {
+pub(super) fn refusal(error: ashpd::Error) -> Error {
     match error {
         ashpd::Error::Response(ResponseError::Cancelled) => Error::Refused,
         ashpd::Error::PortalNotFound(_) => Error::Unsupported {
-            reason: "this desktop has no portal for remote control".into(),
+            reason: "this desktop has no portal to see or operate the screen".into(),
         },
         error => Error::system(error),
     }
@@ -260,29 +266,7 @@ impl Desk {
             .response()
             .map_err(refusal)?;
 
-        let mut streams: Vec<_> = started.streams().iter().collect();
-        // No system says which one is the main screen. It is usually the one at the origin.
-        streams.sort_by_key(|stream| stream.position() != Some((0, 0)));
-        let mut screens: Vec<Shared> = streams
-            .into_iter()
-            .enumerate()
-            .map(|(index, stream)| Shared {
-                node: stream.pipe_wire_node_id(),
-                pointer_for: None,
-                name: format!("{}", index + 1),
-                place: Place {
-                    name: stream.mapping_id().map(Into::into),
-                    position: stream.position(),
-                    only: started.streams().len() == 1,
-                },
-            })
-            .collect();
-        if screens.is_empty() {
-            return Err(Error::PermissionMissing {
-                what: "seeing a screen".into(),
-                how: "choose at least one screen in the system's dialog".into(),
-            });
-        }
+        let mut screens = screens_of(started.streams())?;
         let remote = cast
             .open_pipe_wire_remote(&session, Default::default())
             .await
@@ -322,6 +306,35 @@ impl Desk {
         };
         Ok((desk, allowed))
     }
+}
+
+/// The shared screens, the one at the origin first.
+pub(super) fn screens_of(streams: &[SharedStream]) -> Result<Vec<Shared>, Error> {
+    let only = streams.len() == 1;
+    let mut streams: Vec<_> = streams.iter().collect();
+    // No system says which one is the main screen. It is usually the one at the origin.
+    streams.sort_by_key(|stream| stream.position() != Some((0, 0)));
+    let screens: Vec<Shared> = streams
+        .into_iter()
+        .enumerate()
+        .map(|(index, stream)| Shared {
+            node: stream.pipe_wire_node_id(),
+            pointer_for: None,
+            name: format!("{}", index + 1),
+            place: Place {
+                name: stream.mapping_id().map(Into::into),
+                position: stream.position(),
+                only,
+            },
+        })
+        .collect();
+    if screens.is_empty() {
+        return Err(Error::PermissionMissing {
+            what: "seeing a screen".into(),
+            how: "choose at least one screen in the system's dialog".into(),
+        });
+    }
+    Ok(screens)
 }
 
 /// One after the other: a release never overtakes the press before it. An error means that the system ended the way in.
@@ -386,8 +399,8 @@ async fn serve(
 }
 
 /// Returns when the sharing has ended, or when a lock would go unnoticed from now on.
-async fn watch_sharing(
-    session: &Session<RemoteDesktop>,
+pub(super) async fn watch_sharing<T: SessionPortal>(
+    session: &Session<T>,
     locks: &mut BoxStream<'static, bool>,
     watch: &Watch,
 ) {
@@ -416,7 +429,7 @@ async fn watch_sharing(
 }
 
 /// Whether the screen is locked, now and whenever it changes. Without it an agent would go on at a locked screen.
-async fn lock_reports() -> Result<BoxStream<'static, bool>, Error> {
+pub(super) async fn lock_reports() -> Result<BoxStream<'static, bool>, Error> {
     login_service().await.map_err(|error| Error::Unsupported {
         reason: format!("this system does not tell when the screen is locked: {error}"),
     })

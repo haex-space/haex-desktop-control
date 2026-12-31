@@ -40,6 +40,9 @@ such as buttons and fields, can be listed and operated too, on Linux with limits
   two things in the system settings, "Screen & System Audio Recording" and "Accessibility", and start it again. Until then
   `access` fails and says which one is missing.
 
+To only look, set `AccessOptions::screen_only`: the access then refuses every step that would operate, and on Linux the
+system asks for the screen alone. `Backend::abilities` still describes an access that operates.
+
 ## Use
 
 ```rust,no_run

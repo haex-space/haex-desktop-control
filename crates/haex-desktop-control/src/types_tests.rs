@@ -29,6 +29,7 @@ fn debug_shows_neither_the_value_of_an_element_nor_a_token() {
     };
     let options = AccessOptions {
         restore_token: Some(SECRET.into()),
+        screen_only: false,
     };
     let shown = format!("{element:?} {options:?}");
     assert!(!shown.contains(SECRET), "{shown}");

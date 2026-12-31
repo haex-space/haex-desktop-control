@@ -392,11 +392,11 @@ impl Backend for StandIn {
         Screen::abilities(self)
     }
 
-    async fn access(&self, _options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
+    async fn access(&self, options: AccessOptions) -> Result<Box<dyn Screen>, Error> {
         if self.world().refuses {
             return Err(Error::Refused);
         }
-        Ok(self.screen())
+        Ok(crate::view_only::as_asked(self.screen(), &options))
     }
 }
 

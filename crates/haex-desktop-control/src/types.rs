@@ -31,12 +31,23 @@ pub struct Abilities {
 pub struct AccessOptions {
     /// A token from an earlier [`Screen::restore_token`](crate::Screen::restore_token), so that the system need not ask again.
     pub restore_token: Option<String>,
+    /// Ask to see the screen only. Where the system gives the right to operate on its own, it is not asked for and no way
+    /// for input is opened: pointer, keyboard and starting programs are refused. On Linux the system's dialog then asks for
+    /// the screen alone. A token from such an access holds for such an access only.
+    ///
+    /// Windows asks for nothing either way, and macOS still wants both of its permissions; there the access itself refuses
+    /// input.
+    ///
+    /// The user's own movement of the pointer pauses such a session as any other: then nothing is seen until the program
+    /// lets it go on.
+    pub screen_only: bool,
 }
 
 impl fmt::Debug for AccessOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AccessOptions")
             .field("restore_token", &self.restore_token.as_ref().map(|_| "…"))
+            .field("screen_only", &self.screen_only)
             .finish()
     }
 }

@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod allowed;
 mod backend;
 mod caller;
 mod control;
@@ -25,6 +26,8 @@ pub mod stand_in;
 #[cfg(any(windows, target_os = "macos"))]
 mod told;
 mod types;
+#[cfg(any(windows, target_os = "macos", test, feature = "stand-in"))]
+mod view_only;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]
