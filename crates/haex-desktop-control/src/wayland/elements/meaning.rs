@@ -3,6 +3,7 @@
 use crate::elements::TITLE_BAR;
 
 pub(super) const PASSWORD: u32 = 40;
+const MENU_BUTTON: u32 = 129;
 
 /// The numbers of the states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +72,7 @@ fn is_switch(role: u32) -> bool {
 
 /// In which place among its actions the one is that a click does. Others show a password, open the menu of the right button or
 /// scroll, and some elements offer only what is done with the one around them.
-pub(super) fn click(actions: &[String], role: &str) -> Option<usize> {
+pub(super) fn click(actions: &[String], number: u32) -> Option<usize> {
     const WAYS: [&str; 14] = [
         "click",
         "press",
@@ -90,10 +91,13 @@ pub(super) fn click(actions: &[String], role: &str) -> Option<usize> {
     ];
     /// Chromium gives it to everything, whether it does something or not.
     const DEFAULT: &str = "dodefault";
+    let role = role(number, false);
     let at = |way: &&str| actions.iter().position(|one| one.eq_ignore_ascii_case(way));
     let mut ways = WAYS.iter().filter(|way| **way != DEFAULT || !holds(role));
-    // A menu of Qt has only this one. Elsewhere in Qt it opens the menu of the right button.
-    let menu = || matches!(role, "menu" | "menu item" | "menu bar").then(|| at(&"show menu"));
+    // A menu of Qt has only this one, and so has a button that is there for its menu. Elsewhere in Qt it opens the menu of the
+    // right button.
+    let has_menu = number == MENU_BUTTON || matches!(role, "menu" | "menu item" | "menu bar");
+    let menu = || has_menu.then(|| at(&"show menu"));
     ways.find_map(at).or_else(|| menu()?)
 }
 
@@ -129,7 +133,7 @@ pub(super) fn role(role: u32, secret: bool) -> &'static str {
         return "password field";
     }
     match role {
-        43 | 62 | 129 => "button",
+        43 | 62 | MENU_BUTTON => "button",
         5 => "calendar",
         7 | 130 => "check box",
         11 => "combo box",

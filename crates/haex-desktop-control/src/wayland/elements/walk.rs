@@ -150,7 +150,7 @@ impl<'a> Program<'a> {
             if !has(ACTION) {
                 return focus;
             }
-            action(bus, &node, role).await.ok().flatten().or(focus)
+            action(bus, &node, number).await.ok().flatten().or(focus)
         };
         let (children, value, way) = tokio::join!(children(bus, &node, is_password), value, way);
         let secret = is_password || edits && value.as_deref().is_some_and(meaning::is_hidden);
@@ -369,7 +369,7 @@ pub(super) async fn content(bus: &Bus, node: &Node) -> Result<String, Error> {
     Ok(cut(&text))
 }
 
-async fn action(bus: &Bus, node: &Node, role: &str) -> Result<Option<Way>, Error> {
+async fn action(bus: &Bus, node: &Node, role: u32) -> Result<Option<Way>, Error> {
     /// A field of GTK has about ten.
     const MOST: i32 = 20;
     let count: i32 = bus.get(node, ACTION, "NActions").await?;
