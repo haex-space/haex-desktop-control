@@ -8,6 +8,7 @@ use haex_desktop_control::{
 };
 
 use super::ask::*;
+use super::virtual_machine::in_a_virtual_machine;
 
 const SECRET: &str = "hidden-word";
 
@@ -61,6 +62,11 @@ async fn choice(session: &Session, window: WindowId) -> Done {
     {
         return Err(format!("the entries can be pressed: {}", shown(&all)).into());
     }
+    if !in_a_virtual_machine() {
+        // Folds it again.
+        press(session, one(&all, "button", "Colour")?.id).await?;
+        return Ok("unfolded. Without a virtual machine nothing is chosen".into());
+    }
     for key in [Key::Down, Key::Enter] {
         act(session, Step::Keys { keys: vec![key] }).await?;
     }
@@ -72,7 +78,16 @@ async fn closing(session: &Session, window: WindowId, form: Program) -> Done {
     let button = one(&all, "button", "OK")?.id;
     press(session, button).await?;
     let said = answer(form)?;
-    if said != format!("{TEXT}|{SECRET}|Green") {
+    // Without the keys it stays with what the form chose by itself.
+    let colours: &[&str] = if in_a_virtual_machine() {
+        &["Green"]
+    } else {
+        &["", "Red"]
+    };
+    if !colours
+        .iter()
+        .any(|colour| said == format!("{TEXT}|{SECRET}|{colour}"))
+    {
         return Err(format!("the form said {said:?}").into());
     }
     match press(session, button).await {

@@ -16,6 +16,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 mod instructions;
 mod monitors;
 
+use super::virtual_machine::in_a_virtual_machine;
 use instructions::{BLUE, BROWN, GREEN, GREY};
 
 type Failure = Box<dyn std::error::Error>;
@@ -35,31 +36,6 @@ const PLAIN: &str = "Hello, {[()]} a^b `c` ~/x 'd' \"e\" The End.";
 
 /// Asks for the parts that type a lot. They are refused on a real desktop: such a test once brought one down.
 const STRESS: &str = "--stress-in-a-virtual-machine";
-
-#[cfg(windows)]
-fn in_a_virtual_machine() -> bool {
-    let maker = std::process::Command::new("reg")
-        .args(["query", r"HKLM\HARDWARE\DESCRIPTION\System\BIOS", "/v"])
-        .arg("SystemManufacturer")
-        .output();
-    maker.is_ok_and(|maker| String::from_utf8_lossy(&maker.stdout).contains("QEMU"))
-}
-
-#[cfg(target_os = "macos")]
-fn in_a_virtual_machine() -> bool {
-    let told = std::process::Command::new("sysctl")
-        .args(["-n", "kern.hv_vmm_present"])
-        .output();
-    told.is_ok_and(|told| told.stdout.trim_ascii() == b"1")
-}
-
-#[cfg(target_os = "linux")]
-fn in_a_virtual_machine() -> bool {
-    std::process::Command::new("systemd-detect-virt")
-        .args(["--vm", "--quiet"])
-        .status()
-        .is_ok_and(|status| status.success())
-}
 
 /// What reached the window.
 #[derive(Default)]
