@@ -11,8 +11,8 @@ such as buttons and fields, can be listed and operated too, on Linux with limits
   - It was tried with one and two screens, scaled from 100 to 200 % and turned, in virtual machines. Mirrored screens were not
     tried.
   - The sharing ends when a shared screen gets another size or scale, is turned, or stays away for a second. On GNOME it also ends
-    when one gets another place among the others. On KDE it goes on after a half turn, and what is clicked is still right. When it
-    has ended, ask for a new access. This is noticed only where the access includes the pointer.
+    when one gets another place among the others. Then ask for a new access. This is noticed only where the access includes the
+    pointer. On KDE the sharing goes on after a half turn, and what is clicked is still right.
   - On GNOME the pointer goes to another screen by way of the middle of both, because the desktop stops it at the end of its panel.
   - In GNOME's dialog the user has to switch on "Allow Remote Interaction". Otherwise the access has pictures only, and `abilities`
     says so.
@@ -29,9 +29,11 @@ such as buttons and fields, can be listed and operated too, on Linux with limits
     would go to the window in front.
   - The list holds the windows of all programs, also of those on a screen that the user did not share. Without pointer and keyboard
     allowed, elements can be listed, but not operated.
-  - KDE shows a larger pointer when it is shaken, and does not tell where it is as long as that lasts. A step that needs the
-    pointer fails then and presses nothing. KDE also lights up a corner of the screen when the pointer comes near it. That changes
-    the picture, so a click there may need a new look.
+  - KDE shows a larger pointer when it is shaken, and does not tell where it is as long as that lasts. The shaking counts as the
+    user's movement when it begins, but what the user moves after that is not noticed. A step that takes the pointer elsewhere
+    fails then and presses nothing. A click where the pointer was told last, and what is typed, still go out.
+  - KDE lights up a corner of the screen when the pointer comes near it. That changes the picture, so a click there may need a new
+    look.
 - **Windows** was tried on Windows 11 with one screen. It asks the user nothing: any program may do this there, so the program that
   uses this library has to ask.
 - **macOS** has to be 14 or newer. It ran only on the virtual Macs of GitHub so far, never on a real one with a person at it. The user has to allow the program
