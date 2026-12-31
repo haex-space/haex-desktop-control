@@ -41,6 +41,11 @@ let
             screenedgeEnabled=false
             shakecursorEnabled=false
           '';
+          # The user has no password to unlock the screen with.
+          environment.etc."xdg/kscreenlockerrc".text = ''
+            [Daemon]
+            Autolock=false
+          '';
           users.users.tester = {
             isNormalUser = true;
             uid = 1000;
