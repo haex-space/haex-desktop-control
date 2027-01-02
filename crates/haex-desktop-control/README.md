@@ -9,7 +9,7 @@ such as buttons and fields, can be listed and operated too, on Linux with limits
 - **Linux** was tried on COSMIC 1.12, GNOME 51 and KDE Plasma 6.8. It needs a portal that opens the direct way for input
   (`ConnectToEIS`) and tells where the pointer is, and `login1`, which tells when the screen is locked.
   - It was tried with one and two screens, scaled from 100 to 200 % and turned, in virtual machines. On a real computer it was
-    tried only with COSMIC and one screen, without the elements. Mirrored screens were not tried.
+    tried only with COSMIC and one screen, there also the elements of a form. Mirrored screens were not tried.
   - The sharing ends when a shared screen gets another size or scale, is turned, or stays away for a second. On GNOME it also ends
     when one gets another place among the others. Then ask for a new access. This is noticed only where the access includes the
     pointer. On KDE the sharing goes on after a half turn, and what is clicked is still right.
